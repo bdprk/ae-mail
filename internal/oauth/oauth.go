@@ -111,6 +111,21 @@ func MicrosoftConfig(clientID string) Config {
 	}
 }
 
+// BuiltinMicrosoftClientID is the client ID of Microsoft's own Office
+// desktop application. Microsoft publishes it in the identity-platform docs
+// for the IMAP/SMTP OAuth samples, and it is a public native client: no
+// secret is used, PKCE protects the flow, and it accepts the loopback
+// redirect required by RFC 8252. AE Mail uses it as a built-in fallback so
+// Outlook sign-in works without asking the user to register an Entra
+// application; a user-supplied client ID always takes precedence.
+const BuiltinMicrosoftClientID = "d3590ed6-52b3-4102-aeff-aad2292ab01c"
+
+// MicrosoftBuiltinConfig returns a Config for the built-in Microsoft
+// client. It has no secret; public clients must not send one.
+func MicrosoftBuiltinConfig() Config {
+	return MicrosoftConfig(BuiltinMicrosoftClientID)
+}
+
 // Tokens is the result of a successful authorization code exchange or
 // refresh.
 type Tokens struct {

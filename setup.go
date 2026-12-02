@@ -171,14 +171,19 @@ func (a *app) setupAddressStep(c *ui.Context) {
 	}
 	// Outlook.com and Microsoft 365 no longer accept passwords or app
 	// passwords, so the sign-in page goes straight to OAuth, like Thunderbird.
+	// The built-in Microsoft client (see oauth_config.go) means Outlook needs
+	// no registration at all.
 	isOutlook := hasProvider && provider.ID == "outlook"
-	// Gmail also defaults to OAuth; the app-password fallback stays one click
-	// away because Google still supports it with 2-Step Verification.
+	// Gmail also defaults to OAuth, but OAuth needs a client ID the user
+	// registers themselves. Until one is saved, the shortcut is the app
+	// password: zero extra setup beyond 2-Step Verification, which
+	// Google requires anyway.
 	isGmail := hasProvider && provider.ID == "gmail"
 	oauthProvider := oauthProviderForEmail(strings.TrimSpace(s.email))
+	gmailAppPassword := isGmail && !s.appPassword && !a.oauthConfigured("gmail")
 	ui.Column(c).Width(430).MaxWidth(430).AlignSelf(ui.Center).Gap(12).Children(func() {
 		ui.TextInput(c, &s.email).Placeholder("邮箱账号").FontSize(13)
-		if !isOutlook && (!isGmail || s.appPassword) {
+		if !isOutlook && (!isGmail || s.appPassword || gmailAppPassword) {
 			ui.TextInput(c, &s.password).Placeholder(passwordPlaceholder).FontSize(13).Password()
 		}
 
@@ -194,16 +199,17 @@ func (a *app) setupAddressStep(c *ui.Context) {
 			switch {
 			case s.oauthSetup:
 				a.setupOAuthCard(c, oauthProvider)
-			case oauthProvider == "gmail" && !s.appPassword:
-				if !a.oauthConfigured("gmail") {
-					ui.Text(c, "Gmail 默认使用 Google 账号授权；首次需要填写一次自己的 OAuth 客户端 ID。").FontSize(10.5).TextColor(t.TextMuted).Wrap()
-				}
+			case oauthProvider == "gmail" && !s.appPassword && !gmailAppPassword:
 				if ui.Button(c, "改用应用专用密码").FontSize(11).Clicked() {
 					s.appPassword = true
 				}
-			case oauthProvider == "gmail" && s.appPassword:
+			case oauthProvider == "gmail" && (s.appPassword || gmailAppPassword):
 				if ui.Button(c, "改用 Google 账号授权").FontSize(11).Clicked() {
 					s.appPassword = false
+					s.oauthSetup = true
+				}
+				if gmailAppPassword {
+					a.appPasswordShortcutCard(c)
 				}
 			}
 		}
@@ -219,7 +225,7 @@ func (a *app) setupAddressStep(c *ui.Context) {
 			switch {
 			case isOutlook:
 				label = "使用 Microsoft 账号登录"
-			case isGmail && !s.appPassword:
+			case isGmail && !s.appPassword && !gmailAppPassword:
 				label = "使用 Google 账号登录"
 			}
 			btn := ui.PrimaryButton(c, label)
@@ -231,7 +237,7 @@ func (a *app) setupAddressStep(c *ui.Context) {
 				case isOutlook:
 					a.startOAuth("outlook")
 					return
-				case isGmail && !s.appPassword:
+				case isGmail && !s.appPassword && !gmailAppPassword:
 					a.startOAuth("gmail")
 					return
 				}
@@ -239,7 +245,7 @@ func (a *app) setupAddressStep(c *ui.Context) {
 			}
 		})
 	})
-	ui.Text(c, "Outlook 必须使用 Microsoft 账号授权；Gmail 推荐 Google 账号授权，也可用应用专用密码。QQ / 163 请先在网页版开启 IMAP/SMTP，再填写客户端授权码。").FontSize(11.5).TextColor(t.TextMuted)
+	ui.Text(c, "Outlook 直接使用 Microsoft 账号登录（已内置客户端，无需注册）；Gmail 未配置 OAuth 时推荐应用专用密码。QQ / 163 请先在网页版开启 IMAP/SMTP，再填写客户端授权码。").FontSize(11.5).TextColor(t.TextMuted)
 }
 
 // authHintCard renders the provider's explanation and steps for a failed
@@ -265,12 +271,28 @@ func (a *app) authHintCard(c *ui.Context, hint *mail.AuthHint) {
 	})
 }
 
+// appPasswordShortcutCard explains the zero-setup Gmail path: with 2-Step
+// Verification on, an app password signs in immediately, no OAuth
+// client needed.
+func (a *app) appPasswordShortcutCard(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(47, 111, 237, 0.06)).Border(1, ui.RGBA(47, 111, 237, 0.2)).Padding(12).Children(func() {
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, "Gmail 捷径：应用专用密码").FontSize(12).Bold()
+			ui.Text(c, "开启两步验证后生成 16 位应用专用密码，粘贴到密码框即可登录，无需注册 OAuth 客户端。").FontSize(11).TextColor(t.TextMuted).Wrap()
+			if ui.Button(c, "生成应用专用密码").FontSize(11.5).Clicked() {
+				_ = mygo.Shell.OpenExternal("https://myaccount.google.com/apppasswords")
+			}
+		})
+	})
+}
+
 func (a *app) setupOAuthCard(c *ui.Context, provider string) {
 	s := a.setup
 	t := c.Theme()
 	google := provider == "gmail"
-	title := "配置 Microsoft OAuth 客户端"
-	body := "Outlook 必须使用 Microsoft 账号授权。请先在 Entra 注册一个「移动和桌面应用程序」，允许公共客户端流，并添加 http://localhost 重定向 URI。"
+	title := "使用自己的 Microsoft 客户端（可选）"
+	body := "Outlook 已内置 Microsoft 官方示例客户端，直接点「使用 Microsoft 账号登录」即可，无需注册。若想用自己的 Entra 应用，可在此填写。"
 	placeholder := "00000000-0000-0000-0000-000000000000"
 	link := "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
 	linkLabel := "打开 Microsoft Entra"
@@ -347,9 +369,11 @@ func (a *app) startOAuth(provider string) {
 	}
 	cfg, ok := a.oauthConfigFor(provider)
 	if !ok {
-		// Thunderbird ships its own registered client ID; AE Mail cannot, so
-		// collect the user's own desktop client ID inline instead of sending
-		// them to a settings page and losing the sign-in flow.
+		// Thunderbird ships its own registered client IDs. AE Mail cannot for
+		// Google (there is no public Gmail client), so collect the user's own
+		// desktop client ID inline instead of sending them to a settings page
+		// and losing the sign-in flow. Microsoft has a built-in public client,
+		// so only Gmail reaches this card.
 		s.err = ""
 		s.hint = nil
 		s.oauthSetup = true
@@ -773,8 +797,8 @@ func (a *app) reauthView(c *ui.Context) {
 					if ui.Button(c, label).FontSize(12).Clicked() {
 						a.startOAuth(oauthProvider)
 					}
-					if !a.oauthConfigured(oauthProvider) {
-						ui.Text(c, "首次使用需要填写一次自己的 OAuth 客户端 ID。").FontSize(10.5).TextColor(t.TextMuted).Wrap()
+					if oauthProvider == "gmail" && !a.oauthConfigured("gmail") {
+						ui.Text(c, "首次使用 Google 账号授权需要填写一次自己的 OAuth 客户端 ID，也可以直接用应用专用密码登录。").FontSize(10.5).TextColor(t.TextMuted).Wrap()
 					}
 				}
 				ui.Row(c).Gap(10).Justify(ui.End).Children(func() {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2
+
+- **Outlook 开箱即用**：内置 Microsoft 官方公开桌面客户端 ID
+  (`d3590ed6-…`)，无需在 Entra 注册应用。填邮箱 → 点「使用 Microsoft
+  账号登录」→ 浏览器授权即完成。用户自填的客户端 ID 仍然优先。
+- **Gmail 零配置捷径**：未配置 OAuth 时自动走应用专用密码路径，显示
+  「Gmail 捷径：应用专用密码」卡片和生成链接。配置了 OAuth 客户端 ID
+  后才显示「使用 Google 账号登录」。
+- 更新登录页文案：Outlook 已内置客户端，Gmail 推荐应用专用密码。
+
 ## 1.1.1
 
 - Gmail and Outlook now default to account authorization on the sign-in page,

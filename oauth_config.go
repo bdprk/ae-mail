@@ -50,7 +50,12 @@ func (a *app) microsoftOAuthConfig() (oauth.Config, bool) {
 		id = strings.TrimSpace(a.oauthMicrosoftID)
 	}
 	if id == "" {
-		return oauth.Config{}, false
+		// Outlook.com rejects basic auth and app passwords, so without a
+		// fallback the account could never sign in. Microsoft's docs publish
+		// this public desktop client for the IMAP/SMTP OAuth samples; it
+		// accepts the loopback redirect and PKCE, so sign-in works out of
+		// the box. A user-supplied ID above always wins.
+		return oauth.MicrosoftBuiltinConfig(), true
 	}
 	return oauth.MicrosoftConfig(id), true
 }

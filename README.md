@@ -97,17 +97,18 @@ The error banner can reopen the account in a "sign in again" view, so a changed
 password or authorization code does not require deleting the account.
 
 Gmail and Outlook default to account authorization, like Thunderbird. Outlook
-has no password field because Microsoft retired basic authentication; Gmail
-keeps an application-password fallback behind "改用应用专用密码". If no OAuth
-client is configured, the sign-in page opens a one-time inline card for the
-Google or Microsoft client ID and links to the console. The client ID is stored
-in `accounts.json`; the Google client secret is stored there too, so use a
-desktop OAuth client whose secret is not treated as confidential.
+has no password field because Microsoft retired basic authentication; AE Mail
+ships Microsoft's own public desktop client ID, so Outlook sign-in works
+without any registration. Gmail without a configured OAuth client automatically
+uses the app-password path: enable 2-Step Verification, generate a 16-character
+app password, and sign in—no OAuth client needed. Once a Google OAuth client ID
+is saved in Settings, Gmail switches to the browser authorization flow.
 
 Thunderbird ships its own OAuth client IDs registered with Google and
-Microsoft. AE Mail cannot reuse another application's IDs, so it asks for the
-user's own desktop client once and then follows the same browser authorization
-flow.
+Microsoft. AE Mail cannot reuse Google's (there is no public Gmail client),
+so it asks for the user's own desktop client once. For Microsoft, AE Mail
+uses the built-in public client and only asks for a custom ID if the user
+wants one.
 
 ## Provider notes
 

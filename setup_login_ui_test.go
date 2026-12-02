@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"ae-mail/internal/mail"
+	"ae-mail/internal/oauth"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -107,8 +108,11 @@ func TestOAuthSettingsPersistAndRender(t *testing.T) {
 
 func TestOAuthConfiguredUsesSavedIDs(t *testing.T) {
 	a := newTestSetupApp(t)
-	if a.oauthConfigured("gmail") || a.oauthConfigured("outlook") {
-		t.Fatal("OAuth should be unconfigured by default")
+	if a.oauthConfigured("gmail") {
+		t.Fatal("Gmail OAuth should be unconfigured by default")
+	}
+	if !a.oauthConfigured("outlook") {
+		t.Fatal("Outlook OAuth should use the built-in Microsoft client by default")
 	}
 	a.oauthGoogleID = "id"
 	a.oauthGoogleSecret = "secret"
@@ -120,6 +124,24 @@ func TestOAuthConfiguredUsesSavedIDs(t *testing.T) {
 		t.Fatal("Outlook OAuth should be configured with a saved id")
 	}
 }
+
+func TestOutlookUsesBuiltinClientWhenNoID(t *testing.T) {
+	a := newTestSetupApp(t)
+	cfg, ok := a.oauthConfigFor("outlook")
+	if !ok {
+		t.Fatal("outlook should always have an OAuth config via the built-in client")
+	}
+	if cfg.ClientID != oauth.BuiltinMicrosoftClientID {
+		t.Fatalf("built-in client = %q", cfg.ClientID)
+	}
+	if cfg.ClientSecret != "" {
+		t.Fatal("built-in Microsoft client must not carry a secret")
+	}
+	a.oauthMicrosoftID = "custom-id"
+	if cfg, ok = a.oauthConfigFor("outlook"); !ok || cfg.ClientID != "custom-id" {
+		t.Fatalf("user-supplied ID should win: %+v", cfg)
+	}
+}
 func TestOutlookAddressStepOffersOAuthWithoutClientID(t *testing.T) {
 	a := newTestSetupApp(t)
 	a.setup.email = "alice@outlook.com"
@@ -127,25 +149,25 @@ func TestOutlookAddressStepOffersOAuthWithoutClientID(t *testing.T) {
 	if !tt.HasText("使用 Microsoft 账号登录") {
 		t.Fatalf("Outlook OAuth action missing; texts = %v", tt.Texts())
 	}
-	if err := tt.Click("使用 Microsoft 账号登录"); err != nil {
-		t.Fatalf("click OAuth: %v", err)
-	}
-	if !a.setup.oauthSetup {
-		t.Fatal("OAuth setup card did not open")
-	}
-	tt = ui.NewTester(a.setupView, 900, 700)
-	for _, want := range []string{"配置 Microsoft OAuth 客户端", "保存并登录"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing %q; texts = %v", want, tt.Texts())
-		}
-	}
 }
 
-func TestGmailAddressStepOffersOAuthWithoutClientID(t *testing.T) {
+func TestGmailDefaultShortcutWhenOAuthUnconfigured(t *testing.T) {
 	a := newTestSetupApp(t)
 	a.setup.email = "alice@gmail.com"
 	tt := ui.NewTester(a.setupView, 900, 700)
+	if !tt.HasText("Gmail 捷径：应用专用密码") {
+		t.Fatalf("app-password shortcut missing; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("生成应用专用密码") {
+		t.Fatalf("generate link missing; texts = %v", tt.Texts())
+	}
+	if !tt.HasText("登录") {
+		t.Fatalf("app-password sign-in button missing; texts = %v", tt.Texts())
+	}
+	a.oauthGoogleID = "id"
+	a.oauthGoogleSecret = "secret"
+	tt = ui.NewTester(a.setupView, 900, 700)
 	if !tt.HasText("使用 Google 账号登录") {
-		t.Fatalf("Gmail OAuth action missing; texts = %v", tt.Texts())
+		t.Fatalf("OAuth action missing once configured; texts = %v", tt.Texts())
 	}
 }
