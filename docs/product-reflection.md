@@ -1,9 +1,10 @@
 # Product reflection: what makes a mail client feel classic
 
-AE Mail 1.0.7 is a solid native client: local cache, automatic discovery,
+AE Mail 1.0.8 is a solid native client: local cache, automatic discovery,
 native rich mail, inline images, attachments, bulk actions, keyboard shortcuts,
-undo send, and conversation view. The next question is not "what feature is
-missing" but "what would make this feel inevitable to use every day."
+undo send, conversation view, and inline quick reply. The next question is not
+"what feature is missing" but "what would make this feel inevitable to use
+every day."
 
 ## What the best clients actually do
 
@@ -72,8 +73,8 @@ menu. That is a refinement, not a missing foundation.
 - **Snooze**: hide a conversation until a chosen time, then bring it back to
   the inbox. Local-first, no server dependency.
 - **Send later**: schedule from the outbox with a visible queue.
-- **Quick reply**: a one-line reply box in the reading pane for the common
-  case, without opening a compose window.
+- **Quick reply** (shipped in 1.0.8): a one-line reply box at the bottom of
+  the reader; Enter sends, and transient failures fall back to the outbox.
 - **Follow-up reminders**: surface sent conversations with no reply after a
   few days.
 - **Search operators**: `from:`, `subject:`, `has:attachment`, `is:unread`,
@@ -117,9 +118,9 @@ menu. That is a refinement, not a missing foundation.
 ## Recommended next release
 
 1. Snooze and send later, both local-first.
-2. Quick reply in the reading pane.
-3. Per-sender remote image consent.
-4. Collapsed earlier messages in the conversation reading pane.
+2. Per-sender remote image consent.
+3. Collapsed earlier messages in the conversation reading pane.
+4. Search operators and saved searches.
 5. A final logo/icon and motion pass.
 
 AE Mail does not need to become a Superhuman clone. It needs to make the

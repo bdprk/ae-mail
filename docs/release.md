@@ -10,7 +10,7 @@
 
 - `name`：AE Mail
 - `identifier`：com.aemail.desktop
-- `version`：每次发布递增（当前 1.0.7）
+- `version`：每次发布递增（当前 1.0.8）
 - `publisher` / `copyright`：安装包在“设置 > 应用”里显示的发布者与版权
 - `icon`：默认读取 `resources/icon.png`（1024×1024）
 - `updates`：GitHub Releases 更新源、Ed25519 公钥、`CHANGELOG.md`
@@ -29,7 +29,7 @@ go tool mygo build -upload
 `-upload` 会创建 `v<version>` 草稿发布，上传安装包、完整更新包、增量包、`update-windows-amd64.json` 与 `SHA256SUMS`。检查后发布：
 
 ```powershell
-gh release edit v1.0.7 --repo bdprk/ae-mail --draft=false
+gh release edit v1.0.8 --repo bdprk/ae-mail --draft=false
 ```
 
 产物：
@@ -40,16 +40,16 @@ gh release edit v1.0.7 --repo bdprk/ae-mail --draft=false
 - `build\windows-amd64\ae-mail-<old>-to-<new>-windows-amd64.delta`（增量包）
 - `build\windows-amd64\update-windows-amd64.json`（签名清单）
 
-当前 1.0.7 构建：
+当前 1.0.8 构建：
 
-- 安装包：6,601,073 字节
-- SHA-256：`A361892A26AC2683BE0D334DF7B3865D2AD6C897D08D37CC5CA19DB2EADF21C`
-- 完整更新包：`ae-mail-1.0.7-windows-amd64.tar.gz`，8,562,521 字节
-- 增量包：`ae-mail-1.0.6-to-1.0.7-windows-amd64.delta`，535,885 字节
+- 安装包：6,601,157 字节
+- SHA-256：`0A91C46AA461CB50D5AA4DDF9F4FC021E830A0F574EB47809E7AECFCCA3CB25E`
+- 完整更新包：`ae-mail-1.0.8-windows-amd64.tar.gz`，8,566,455 字节
+- 增量包：`ae-mail-1.0.7-to-1.0.8-windows-amd64.delta`，406,117 字节
 - 签名状态：未做 Windows Authenticode 签名（NotSigned）；`SHA256SUMS` 另有 Ed25519 签名 `SHA256SUMS.sig`，公钥为 `mygo-update.pub`。
-- 发布页：https://github.com/bdprk/ae-mail/releases/tag/v1.0.7
+- 发布页：https://github.com/bdprk/ae-mail/releases/tag/v1.0.8
 - 已实测：1.0.1 → 1.0.2 应用内检查更新、下载增量包、校验签名、替换安装并自动重启。
-- 1.0.3 / 1.0.4 / 1.0.5 / 1.0.6 / 1.0.7 已在 `bdprk/ae-mail` 发布；1.0.7 已生成 1.0.6 → 1.0.7 增量包。
+- 1.0.3 / 1.0.4 / 1.0.5 / 1.0.6 / 1.0.7 / 1.0.8 已在 `bdprk/ae-mail` 发布；1.0.8 已生成 1.0.7 → 1.0.8 增量包。
 
 ## 3. 代码签名
 
