@@ -42,14 +42,14 @@ gh release edit v1.0.6 --repo bdprk/ae-mail --draft=false
 
 当前 1.0.6 构建：
 
-- 安装包：6,584,680 字节
-- SHA-256：`89A961D72D1EDE34E9ECB2B0E5A1433C15D2C70AA682FF5CC6B659C0BEEA3CD2`
-- 完整更新包：`ae-mail-1.0.5-windows-amd64.tar.gz`，8,547,042 字节
-- 增量包：`ae-mail-1.0.4-to-1.0.5-windows-amd64.delta`，1,451,471 字节
+- 安装包：6,591,278 字节
+- SHA-256：`D17549F63A5B1035E0CC3336FA02220A765D33CAF96E2562916A862EE3F98164`
+- 完整更新包：`ae-mail-1.0.6-windows-amd64.tar.gz`，8,552,688 字节
+- 增量包：`ae-mail-1.0.5-to-1.0.6-windows-amd64.delta`，399,436 字节
 - 签名状态：未做 Windows Authenticode 签名（NotSigned）；`SHA256SUMS` 另有 Ed25519 签名 `SHA256SUMS.sig`，公钥为 `mygo-update.pub`。
-- 发布页：https://github.com/bdprk/ae-mail/releases/tag/v1.0.5
+- 发布页：https://github.com/bdprk/ae-mail/releases/tag/v1.0.6
 - 已实测：1.0.1 → 1.0.2 应用内检查更新、下载增量包、校验签名、替换安装并自动重启。
-- 1.0.3 / 1.0.4 / 1.0.5 已在 `bdprk/ae-mail` 发布；1.0.5 已生成 1.0.4 → 1.0.5 增量包。
+- 1.0.3 / 1.0.4 / 1.0.5 / 1.0.6 已在 `bdprk/ae-mail` 发布；1.0.6 已生成 1.0.5 → 1.0.6 增量包。
 
 ## 3. 代码签名
 

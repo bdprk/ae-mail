@@ -25,8 +25,11 @@
 ## 校验
 
 - 文件：`ae-mail-setup-1.0.6-amd64.exe`
-- 构建完成后补充大小、SHA-256 与签名状态。
-- `SHA256SUMS` 另附 `SHA256SUMS.sig`（Ed25519），可用发布页的 `mygo-update.pub` 验证。
+- 大小：6,591,278 字节
+- SHA-256：`D17549F63A5B1035E0CC3336FA02220A765D33CAF96E2562916A862EE3F98164`
+- 增量包：`ae-mail-1.0.5-to-1.0.6-windows-amd64.delta`，399,436 字节
+- 签名：未做 Windows Authenticode 签名，SmartScreen 会在首次运行时提示；取得公开信任的代码签名证书后按 `docs/release.md` 签名并重新发布校验值。
+- 发布校验：`SHA256SUMS` 另附 `SHA256SUMS.sig`（Ed25519），可用发布页的 `mygo-update.pub` 验证，与应用更新使用的是同一把密钥。
 
 ## 已知限制
 
