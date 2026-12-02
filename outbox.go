@@ -11,6 +11,8 @@ import (
 
 	"ae-mail/internal/mail"
 	"ae-mail/internal/store"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // queuedMessage is the JSON stored in the outbox. Attachment data lives in
@@ -47,23 +49,37 @@ func isTransientSendError(err error) bool {
 	return false
 }
 
+// sendUndo is a message waiting out the short undo-send window.
+type sendUndo struct {
+	outboxID  string
+	subject   string
+	compose   *composeState
+	expiresAt time.Time
+}
+
 // enqueueOutbox stores a message for a later attempt, copying attachments into
 // the queue directory first.
 func (a *app) enqueueOutbox(acc *Account, out mail.Outgoing) error {
+	_, err := a.enqueueOutboxAfter(acc, out, 0)
+	return err
+}
+
+// enqueueOutboxAfter is enqueueOutbox with a delay before the first attempt.
+func (a *app) enqueueOutboxAfter(acc *Account, out mail.Outgoing, delay time.Duration) (string, error) {
 	if a.store == nil || acc == nil {
-		return fmt.Errorf("没有本地缓存")
+		return "", fmt.Errorf("没有本地缓存")
 	}
 	id := fmt.Sprintf("q-%d", time.Now().UnixNano())
 	dir, err := a.store.OutboxDir(id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	paths := make([]string, 0, len(out.Attachments))
 	for i, att := range out.Attachments {
 		name := fmt.Sprintf("%02d-%s", i+1, sanitizeFilename(att.Filename))
 		target := filepath.Join(dir, name)
 		if werr := os.WriteFile(target, att.Data, 0o600); werr != nil {
-			return werr
+			return "", werr
 		}
 		paths = append(paths, target)
 	}
@@ -80,17 +96,75 @@ func (a *app) enqueueOutbox(acc *Account, out mail.Outgoing) error {
 		References: out.References,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return a.store.Enqueue(ctx, store.OutboxItem{
+	next := time.Now().Add(delay)
+	if err := a.store.Enqueue(ctx, store.OutboxItem{
 		ID:              id,
 		AccountID:       acc.ID,
 		Payload:         string(payload),
 		AttachmentPaths: paths,
 		CreatedAt:       time.Now(),
-		NextAttempt:     time.Now(),
+		NextAttempt:     next,
+	}); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// undoPendingSend takes a queued message back before the undo window ends and
+// reopens the compose window with the original content.
+func (a *app) undoPendingSend() {
+	u := a.sendUndo
+	if u == nil {
+		return
+	}
+	a.sendUndo = nil
+	a.showSendUndo = false
+	if a.store != nil && u.outboxID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = a.store.RemoveOutbox(ctx, u.outboxID)
+		cancel()
+		if dir, err := a.store.OutboxDir(u.outboxID); err == nil {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	if u.compose != nil {
+		u.compose.finished = false
+		u.compose.sending = false
+		a.compose = u.compose
+		a.showComposeWindow()
+	}
+	a.status = "已撤销发送"
+	a.refreshOutboxCount()
+	a.refresh()
+}
+
+// sendUndoBar is the short-lived "sending in a moment" strip above the list.
+func (a *app) sendUndoBar(c *ui.Context) {
+	if a.sendUndo == nil || !a.showSendUndo {
+		return
+	}
+	if time.Now().After(a.sendUndo.expiresAt) {
+		a.showSendUndo = false
+		a.sendUndo = nil
+		return
+	}
+	t := c.Theme()
+	remaining := int(time.Until(a.sendUndo.expiresAt).Seconds() + 0.999)
+	if remaining < 1 {
+		remaining = 1
+	}
+	ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center).
+		Background(ui.RGBA(47, 111, 237, 0.10)).Children(func() {
+		ui.Icon(c, icon("send")).FontSize(13).TextColor(t.Accent)
+		ui.Text(c, fmt.Sprintf("%d 秒后发送「%s」", remaining, truncate(a.sendUndo.subject, 22))).
+			FontSize(11.5).TextColor(t.Text).Grow(1).SingleLine()
+		if ui.Button(c, "撤销").FontSize(11).Padding(3, 8).Clicked() {
+			a.undoPendingSend()
+		}
 	})
 }
 

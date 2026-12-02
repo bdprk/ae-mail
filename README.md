@@ -24,7 +24,10 @@ the user's mail provider.
   offline; unread counts and flags survive restarts.
 - Drafts saved locally, a persistent outbox with retry/backoff, and undo for
   moving messages.
-- Compose, reply, reply-all, forward, attachments, and SMTP delivery.
+- Compose, reply, reply-all, forward, attachments, and SMTP delivery, with a
+  five-second undo-send window backed by the persistent outbox.
+- Gmail-style keyboard shortcuts (J/K, C, R, A, F, E, Shift+3, S, /) and
+  hover archive/delete actions on message rows.
 - Multi-select in the message list with bulk read/unread, star, archive,
   delete, and move actions. Link context menus copy the link target.
 - QQ Mail, Foxmail, 163, 126, and yeah.net support through provider
@@ -127,7 +130,7 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.5 is a working native client: one-step account sign-in, automatic
+AE Mail 1.0.6 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, rich native reading, drafting, outbox
 delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
 installer, and signed in-app updates from GitHub Releases are in place. Downloads

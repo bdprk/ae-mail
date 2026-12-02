@@ -30,10 +30,11 @@ type app struct {
 	selectedIDs ui.Selection[string]
 	list        ui.ListState
 
-	search     string
-	filter     int
-	lastSearch string
-	lastFilter int
+	search      string
+	filter      int
+	lastSearch  string
+	lastFilter  int
+	focusSearch bool
 
 	sidebarWidth float32
 	listWidth    float32
@@ -70,6 +71,8 @@ type app struct {
 	searching        bool
 	undo             *undoAction
 	showUndo         bool
+	sendUndo         *sendUndo
+	showSendUndo     bool
 	outboxCount      int
 	retryingOutbox   bool
 	autoSyncOn       bool
@@ -184,6 +187,49 @@ func (a *app) handleShortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyR) {
 		a.sync()
 	}
+	if c.Shortcut(0, ui.KeyJ) {
+		a.moveSelection(1)
+	}
+	if c.Shortcut(0, ui.KeyK) {
+		a.moveSelection(-1)
+	}
+	if c.Shortcut(0, ui.KeyC) {
+		a.openCompose()
+	}
+	if c.Shortcut(0, ui.KeyS) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.toggleStarByID(msg.ID)
+		}
+	}
+	if c.Shortcut(0, ui.KeyR) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.openReply(msg, false)
+		}
+	}
+	if c.Shortcut(0, ui.KeyA) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.openReply(msg, true)
+		}
+	}
+	if c.Shortcut(0, ui.KeyF) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.openForward(msg)
+		}
+	}
+	if c.Shortcut(0, ui.KeyE) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.moveMessage(msg, "archive")
+		}
+	}
+	if c.Shortcut(ui.Shift, ui.Key3) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.moveMessage(msg, "trash")
+		}
+	}
+	if c.Shortcut(0, ui.KeySlash) {
+		a.focusSearch = true
+		a.refresh()
+	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyU) {
 		if msg := a.selectedMessage(); msg != nil {
 			a.toggleStarByID(msg.ID)
@@ -218,7 +264,11 @@ func (a *app) sidebarView(c *ui.Context) {
 		ui.Box(c).Padding(12, 12, 8, 12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Image(c, logoBitmap).Size(26, 26).Radius(7)
-				ui.SearchField(c, &a.search).Grow(1).Placeholder("搜索邮件")
+				search := ui.SearchField(c, &a.search).Grow(1).Placeholder("搜索邮件")
+				if a.focusSearch {
+					search.AutoFocus()
+					a.focusSearch = false
+				}
 			})
 		})
 		ui.Box(c).Padding(4, 12, 10, 12).Children(func() {
@@ -420,6 +470,24 @@ func (a *app) selectedMessage() *Message {
 		return nil
 	}
 	return &msgs[a.selected]
+}
+
+func (a *app) moveSelection(delta int) {
+	msgs := a.visibleMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	next := a.selected + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= len(msgs) {
+		next = len(msgs) - 1
+	}
+	a.selected = next
+	a.list.Choose(next)
+	a.list.ScrollIntoView(next)
+	a.refresh()
 }
 
 func (a *app) toggleStar(i int) {

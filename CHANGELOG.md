@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6
+
+- Five-second undo-send window: the message waits in the outbox and can be
+  taken back before it leaves.
+- Gmail-style keyboard shortcuts: J/K move, C compose, R reply, A reply all,
+  F forward, E archive, Shift+3 delete, S star, / search.
+- Hover archive and delete actions on message rows.
+- Wider reading pane at the default window size.
+
 ## 1.0.5
 
 - Rich native HTML mail reading with headings, lists, links, and inline

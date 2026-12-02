@@ -398,6 +398,44 @@ func (a *app) sendCompose() {
 		a.invalidateCompose()
 		return
 	}
+	if a.store != nil {
+		// Give the user a short window to take the message back, like the
+		// undo-send window of the big mail clients. The outbox is the source
+		// of truth, so a crash during the window still delivers the mail.
+		snap := *co
+		snap.finished = false
+		snap.sending = false
+		id, qerr := a.enqueueOutboxAfter(acc, out, 5*time.Second)
+		if qerr != nil {
+			co.err = "无法加入发件箱：" + qerr.Error()
+			a.invalidateCompose()
+			return
+		}
+		co.finished = true
+		a.deleteDraft(co.draftID)
+		a.dropComposeWindow()
+		a.sendUndo = &sendUndo{
+			outboxID:  id,
+			subject:   co.subject,
+			compose:   &snap,
+			expiresAt: time.Now().Add(5 * time.Second),
+		}
+		a.showSendUndo = true
+		a.status = "将在 5 秒后发送"
+		a.refreshOutboxCount()
+		time.AfterFunc(5500*time.Millisecond, func() {
+			a.update(func() {
+				if a.sendUndo != nil && a.sendUndo.outboxID == id {
+					a.showSendUndo = false
+					a.sendUndo = nil
+					a.status = "正在发送…"
+				}
+				a.refresh()
+			})
+			a.retryOutbox()
+		})
+		return
+	}
 	co.sending = true
 	co.err = ""
 	a.invalidateCompose()

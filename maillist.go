@@ -55,6 +55,7 @@ func (a *app) messageListView(c *ui.Context) {
 			})
 		})
 		ui.Divider(c)
+		a.sendUndoBar(c)
 		a.undoBar(c)
 		a.bulkBar(c)
 
@@ -83,6 +84,20 @@ func (a *app) messageListView(c *ui.Context) {
 		})
 		list.Opacity(list.AnimateTo(fmt.Sprintf("list-%s-%d", a.folder, a.filter), 1, ui.Animation{Duration: 180 * time.Millisecond, NonMotion: true}))
 	})
+}
+
+func (a *app) rowAction(c *ui.Context, iconName, label string, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(24).Height(24).Center()
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	b.Radius(5).Children(func() {
+		ui.Icon(c, icon(iconName)).FontSize(12).TextColor(t.TextMuted)
+	})
+	if b.Clicked() {
+		fn()
+	}
 }
 
 func msgAvatarName(m Message) string {
@@ -167,6 +182,10 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 			}
 			if star.Clicked() {
 				a.toggleStarByID(m.ID)
+			}
+			if row.Hovered() || selected {
+				a.rowAction(rc, "archive", "归档", func() { a.moveMessage(&m, "archive") })
+				a.rowAction(rc, "trash-2", "删除", func() { a.moveMessage(&m, "trash") })
 			}
 		}
 	})

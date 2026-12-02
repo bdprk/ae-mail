@@ -239,3 +239,34 @@ func TestSanitizeFilename(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoSendRemovesQueuedMail(t *testing.T) {
+	a := newCachedApp(t)
+	out := mail.Outgoing{
+		From:    mail.Address{Name: "Me", Email: "me@example.com"},
+		To:      []mail.Address{{Email: "you@example.com"}},
+		Subject: "undo me",
+		Text:    "hello",
+	}
+	id, err := a.enqueueOutboxAfter(&a.accounts[0], out, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := a.store.Outbox(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("outbox = %d, err=%v", len(items), err)
+	}
+	if !items[0].NextAttempt.After(time.Now()) {
+		t.Fatalf("NextAttempt = %v, want in the future", items[0].NextAttempt)
+	}
+	a.sendUndo = &sendUndo{outboxID: id, subject: out.Subject}
+	a.showSendUndo = true
+	a.undoPendingSend()
+	items, err = a.store.Outbox(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("outbox after undo = %d, want 0", len(items))
+	}
+}
