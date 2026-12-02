@@ -14,7 +14,7 @@
 
 ## 安装
 
-1. 从 https://github.com/bdprk/ae-mail-releases/releases/tag/v1.0.3 下载 `ae-mail-setup-1.0.3-amd64.exe`。
+1. 从 https://github.com/bdprk/ae-mail/releases/tag/v1.0.3 下载 `ae-mail-setup-1.0.3-amd64.exe`。
 2. 首次启动直接填写邮箱账号和密码。QQ / 163 请先在网页端开启 IMAP/SMTP，再填写客户端授权码。
 3. 安装位置：`%LOCALAPPDATA%\Programs\AE Mail`。
 
@@ -41,5 +41,6 @@
 
 ## 隐私
 
-不收集邮件内容、联系人、附件或使用行为；无遥测、无广告、无中转服务器。完整说明见 https://github.com/bdprk/ae-mail-releases/blob/main/privacy.md 。
+不收集邮件内容、联系人、附件或使用行为；无遥测、无广告、无中转服务器。完整说明见 https://github.com/bdprk/ae-mail/blob/main/privacy.md 。
+
 

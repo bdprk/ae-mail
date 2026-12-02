@@ -2,7 +2,7 @@
 
 本文是 Windows 公开分发清单。产品本身不含账户或邮件数据；测试账户只存在于开发机的 `%APPDATA%\AE Mail`。
 
-源码与产物分开存放：源码仓库是 `bdprk/ae-mail`，构建产物、安装包与更新源仓库是 `bdprk/ae-mail-releases`。`build/` 不进入源码版本库。
+源码与产物分开存放：源码在 `bdprk/ae-mail` 的 `main` 分支；构建产物不提交，安装包、校验和与更新清单放在同一仓库的 GitHub Releases。`build/` 不进入版本库。
 
 ## 1. 版本与元数据
 
@@ -29,7 +29,7 @@ go tool mygo build -upload
 `-upload` 会创建 `v<version>` 草稿发布，上传安装包、完整更新包、增量包、`update-windows-amd64.json` 与 `SHA256SUMS`。检查后发布：
 
 ```powershell
-gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
+gh release edit v1.0.4 --repo bdprk/ae-mail --draft=false
 ```
 
 产物：
@@ -42,12 +42,12 @@ gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 
 当前 1.0.4 构建：
 
-- 安装包：6,217,203 字节
-- SHA-256：`2766F9D81BFA89EF00956DD736D51C79AD5569A46ACE88498A02AA383F41795D`
+- 安装包：6,216,356 字节
+- SHA-256：`D225F31BE71A9589E05A5996CEB95E5438BEC5DBAD07A5D4E622125A09690FBB`
 - 签名状态：未做 Windows Authenticode 签名（NotSigned）；`SHA256SUMS` 另有 Ed25519 签名 `SHA256SUMS.sig`，公钥为 `mygo-update.pub`。
-- 发布页：https://github.com/bdprk/ae-mail-releases/releases/tag/v1.0.4
+- 发布页：https://github.com/bdprk/ae-mail/releases/tag/v1.0.4
 - 已实测：1.0.1 → 1.0.2 应用内检查更新、下载增量包、校验签名、替换安装并自动重启。
-- 1.0.3 / 1.0.4 已在 `bdprk/ae-mail-releases` 重新发布；1.0.4 已生成 1.0.3 → 1.0.4 增量包（16,549 字节）。
+- 1.0.3 / 1.0.4 已在 `bdprk/ae-mail` 重新发布；1.0.4 已生成 1.0.3 → 1.0.4 增量包（16,549 字节）。
 - 1.0.2 → 1.0.3 的旧资产未迁移，未做应用内验证。
 
 ## 3. 代码签名
@@ -68,7 +68,7 @@ gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 
 1. `go tool mygo keygen` 生成密钥对；公钥写入 `updates.publicKey`，私钥只放在构建环境和密码管理器中。
 2. `go tool mygo build -upload` 生成并上传签名更新包与 `update-windows-amd64.json`。
-3. 应用内“设置 > 关于 > 检查更新”读取 `https://github.com/bdprk/ae-mail-releases/releases/latest/download/update-windows-amd64.json`；发现新版本后显示“下载并安装”，下载时优先使用增量包，安装前校验 Ed25519 签名，完成后自动重启。
+3. 应用内“设置 > 关于 > 检查更新”读取 `https://github.com/bdprk/ae-mail/releases/latest/download/update-windows-amd64.json`；发现新版本后显示“下载并安装”，下载时优先使用增量包，安装前校验 Ed25519 签名，完成后自动重启。
 
 密钥丢失会导致已安装的客户端无法接受后续更新；备份 `mygo-update.key`。
 
@@ -83,5 +83,7 @@ gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 - [ ] 1.0.3 → 1.0.4 应用内增量更新与自动重启
 - [x] 隐私政策填写运营者与联系渠道，并发布到仓库
 - [ ] 安装包与可执行文件使用公开信任的证书签名（等待证书）
+
+
 
 

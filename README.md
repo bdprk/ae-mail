@@ -48,9 +48,10 @@ GOFLAGS=-tags=mygo_nowebview go tool mygo build
 `build/windows-amd64/`. The `mygo_nowebview` tag leaves the WebView2 runtime
 out of the app because AE Mail never renders mail in a browser engine.
 
-Build products stay under `build/` and are not tracked. Source code lives at
-`github.com/bdprk/ae-mail`; installers, delta packages, and the signed update
-feed are published separately at `github.com/bdprk/ae-mail-releases`.
+Build products stay under `build/` and are not tracked. Source code and releases
+live in the same repository, `github.com/bdprk/ae-mail`; installers, delta
+packages, and the signed update feed are attached to GitHub Releases, never
+committed to the source tree.
 
 ## Sign-in
 
@@ -126,10 +127,11 @@ AE Mail 1.0.4 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, reading, drafting, outbox
 delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
 installer, and signed in-app updates from GitHub Releases are in place. Downloads
-and the update feed live at https://github.com/bdprk/ae-mail-releases.
+and the update feed live at https://github.com/bdprk/ae-mail.
 
 The installer is not signed with a publicly trusted code-signing certificate
 yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on
 the release page. Updates themselves are Ed25519-signed and rejected if
 tampered with. Received-attachment download, full HTML rendering, and an OAuth
 sign-in option remain open.
+
