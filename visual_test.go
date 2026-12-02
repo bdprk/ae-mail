@@ -66,6 +66,18 @@ func TestScreenshots(t *testing.T) {
 	tt = ui.NewTester(a.view, 1280, 820)
 	saveTester(t, tt, dir+"/thread.png")
 
+	a.messages = []Message{{
+		ID: "narrow", AccountID: "demo", Folder: "inbox", UID: 23,
+		FromName: "Meta", FromEmail: "notification@email.meta.com",
+		Subject: "Your confirmation code for Meta Account email change",
+		Preview: "Use this code to confirm your new email address.",
+		Body:    "Use this code to confirm your new email address.",
+		Date:    time.Now().Add(-2 * time.Hour),
+	}}
+	a.selected = 0
+	tt = ui.NewTester(a.view, 900, 600)
+	saveTester(t, tt, dir+"/reader-narrow.png")
+
 	a.accounts = nil
 	a.activeAccount = ""
 	a.setup = newSetupState()

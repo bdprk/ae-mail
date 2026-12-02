@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.9
+
+- Reader header redesign: the subject gets the full width, sender and date sit
+  on their own row, and the action icons move to a third row. Long subjects
+  now wrap in two or three lines instead of one word per line.
+- The reader actions are compact 30 DIP icon buttons, and "move to folder" is
+  an icon with a folder menu instead of a wide text button. The rich/plain
+  toggle stays at the far right of the action row.
+- Added a narrow-reader regression test that checks a long subject keeps at
+  least 240 DIP of width at a 900 DIP window.
+
 ## 1.0.8
 
 - Quick reply: a one-line reply box at the bottom of the reader; Enter sends,

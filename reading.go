@@ -628,9 +628,12 @@ func safeAttachmentName(name string) string {
 func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 	t := c.Theme()
 	draft := isDraftMessage(*msg)
-	ui.Column(c).Padding(20, 24, 16, 28).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Start).Gap(12).Children(func() {
-			ui.Text(c, msg.Subject).FontSize(20).Bold().Wrap().Grow(1)
+	ui.Column(c).Padding(20, 24, 14, 28).Gap(12).Children(func() {
+		// The subject gets the full width. Actions live on their own row so a
+		// long subject wraps naturally instead of being squeezed into a column
+		// one word wide by the toolbar.
+		ui.Row(c).AlignItems(ui.Start).Gap(10).Children(func() {
+			ui.Text(c, msg.Subject).FontSize(19).Bold().Wrap().Grow(1)
 			if a.threadView && len(thread) > 1 {
 				ui.MenuButton(c, fmt.Sprintf("对话 %d 封", len(thread)), func(m *ui.Menu) {
 					for _, tm := range thread {
@@ -643,44 +646,6 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 					}
 				}).FontSize(11)
 			}
-			if draft {
-				if ui.PrimaryButton(c, "继续编辑").Clicked() {
-					a.openDraftMessage(msg)
-				}
-				if ui.Button(c, "删除草稿").Clicked() {
-					a.deleteDraft(draftIDFromMessage(*msg))
-					a.removeMessage(msg.ID)
-					a.status = "已删除草稿"
-					a.win.Invalidate()
-				}
-				return
-			}
-			if strings.TrimSpace(msg.HTML) != "" {
-				label := "纯文本"
-				if !a.richBody {
-					label = "富文本"
-				}
-				if ui.Button(c, label).FontSize(11).Padding(4, 8).Clicked() {
-					a.richBody = !a.richBody
-					a.win.Invalidate()
-				}
-			}
-			ui.Toolbar(c, func() {
-				a.iconButton(c, "reply", "回复", func() { a.openReply(msg, false) })
-				a.iconButton(c, "reply-all", "全部回复", func() { a.openReply(msg, true) })
-				a.iconButton(c, "forward", "转发", func() { a.openForward(msg) })
-				starColor := t.Text
-				if msg.Starred {
-					starColor = t.Warning
-				}
-				ui.Button(c, "").Label("星标").Tooltip("切换星标").Children(func() {
-					ui.Icon(c, icon("star")).FontSize(16).TextColor(starColor)
-				}).OnClick(func() { a.toggleStarByID(msg.ID) })
-				a.iconButton(c, "mail", "标记未读", func() { a.setSeenByID(msg, false) })
-				a.iconButton(c, "archive", "归档", func() { a.moveMessage(msg, "archive") })
-				a.iconButton(c, "trash-2", "删除", func() { a.moveMessage(msg, "trash") })
-				a.moveMenu(c, msg)
-			}).Label("邮件操作")
 		})
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			avatarName := msg.FromName
@@ -688,7 +653,7 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 				avatarName = "草稿"
 			}
 			ui.Avatar(c, avatarName, nil).Size(38, 38)
-			ui.Column(c).Gap(2).Children(func() {
+			ui.Column(c).Gap(2).Grow(1).Children(func() {
 				if draft {
 					ui.Text(c, "草稿").FontSize(13.5).Bold()
 					ui.Text(c, "收件人："+strings.Join(msg.To, "、")).FontSize(11.5).TextColor(t.TextMuted)
@@ -701,35 +666,91 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 					}
 				}
 			})
-			ui.Spacer(c)
 			ui.Text(c, formatFullTime(msg.Date)).FontSize(11.5).TextColor(t.TextMuted)
+		})
+		ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+			if draft {
+				if ui.PrimaryButton(c, "继续编辑").FontSize(11.5).Clicked() {
+					a.openDraftMessage(msg)
+				}
+				if ui.Button(c, "删除草稿").FontSize(11.5).Clicked() {
+					a.deleteDraft(draftIDFromMessage(*msg))
+					a.removeMessage(msg.ID)
+					a.status = "已删除草稿"
+					a.win.Invalidate()
+				}
+				return
+			}
+			a.readingAction(c, "reply", "回复", t.Text, func() { a.openReply(msg, false) })
+			a.readingAction(c, "reply-all", "全部回复", t.Text, func() { a.openReply(msg, true) })
+			a.readingAction(c, "forward", "转发", t.Text, func() { a.openForward(msg) })
+			starColor := t.Text
+			if msg.Starred {
+				starColor = t.Warning
+			}
+			a.readingAction(c, "star", "切换星标", starColor, func() { a.toggleStarByID(msg.ID) })
+			a.readingAction(c, "mail", "标记未读", t.Text, func() { a.setSeenByID(msg, false) })
+			a.readingAction(c, "archive", "归档", t.Text, func() { a.moveMessage(msg, "archive") })
+			a.readingAction(c, "trash-2", "删除", t.Text, func() { a.moveMessage(msg, "trash") })
+			a.readingMoveAction(c, msg)
+			ui.Spacer(c)
+			if strings.TrimSpace(msg.HTML) != "" {
+				label := "纯文本"
+				if !a.richBody {
+					label = "富文本"
+				}
+				if ui.Button(c, label).FontSize(11).Padding(4, 8).Clicked() {
+					a.richBody = !a.richBody
+					a.win.Invalidate()
+				}
+			}
 		})
 	})
 }
 
-// moveMenu lists every server folder the message can move to.
-func (a *app) moveMenu(c *ui.Context, msg *Message) {
-	ui.MenuButton(c, "移动", func(m *ui.Menu) {
-		current := a.folderFor(msg)
-		for _, f := range a.folders {
-			if f.ID == current || f.ID == "unified" || f.ID == "starred" || f.ID == "drafts" {
-				continue
-			}
-			f := f
-			if m.Item(f.Name).Chosen() {
-				a.moveMessage(msg, f.ID)
-			}
-		}
-		if len(a.folders) == 0 {
-			m.Item("没有可用文件夹").Disabled(true)
-		}
+// readingAction is a compact icon button for the reader's action row.
+func (a *app) readingAction(c *ui.Context, iconName, label string, color ui.Color, fn func()) {
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(30).Height(30).Center().Radius(7)
+	if b.Hovered() {
+		b.Background(c.Theme().SurfaceHover)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon(iconName)).FontSize(15).TextColor(color)
+	})
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// readingMoveAction is the icon form of the folder menu, matching the other
+// reader actions instead of adding a text button to the row.
+func (a *app) readingMoveAction(c *ui.Context, msg *Message) {
+	b := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(30).Height(30).Center().Radius(7)
+	if b.Hovered() {
+		b.Background(c.Theme().SurfaceHover)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon("folder")).FontSize(15).TextColor(c.Theme().Text)
+	})
+	b.PopoverMenuButton(func(m *ui.Menu) {
+		a.moveMenuItems(m, msg)
 	})
 }
 
-func (a *app) iconButton(c *ui.Context, iconName, label string, fn func()) {
-	ui.Button(c, "").Label(label).Tooltip(label).Children(func() {
-		ui.Icon(c, icon(iconName)).FontSize(16)
-	}).OnClick(fn)
+func (a *app) moveMenuItems(m *ui.Menu, msg *Message) {
+	current := a.folderFor(msg)
+	for _, f := range a.folders {
+		if f.ID == current || f.ID == "unified" || f.ID == "starred" || f.ID == "drafts" {
+			continue
+		}
+		f := f
+		if m.Item(f.Name).Chosen() {
+			a.moveMessage(msg, f.ID)
+		}
+	}
+	if len(a.folders) == 0 {
+		m.Item("没有可用文件夹").Disabled(true)
+	}
 }
 
 func (a *app) toggleStarByID(id string) {

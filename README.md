@@ -21,8 +21,10 @@ the user's mail provider.
   autoconfig, the Thunderbird ISPDB, Microsoft Autodiscover, DNS SRV records,
   and common host-name probing.
 - IMAP folders, message list, native reading, local search, and lazy body
-  loading. HTML mail is rendered as native rich text with headings, lists,
-  links, and inline images; remote images load only after an explicit click.
+  loading. The reader gives the subject the full width, keeps sender and date
+  on their own row, and places reply/archive actions underneath. HTML mail is
+  rendered as native rich text with headings, lists, links, and inline images;
+  remote images load only after an explicit click.
 - Received attachments can be opened in the default app or saved to disk;
   inline images are shown in place.
 - A local SQLite cache with FTS5 search, so folders and recent mail open
@@ -135,12 +137,12 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.8 is a working native client: one-step account sign-in, automatic
+AE Mail 1.0.9 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, conversation view, quick
-reply, rich native reading, drafting, outbox delivery, SMTP sending,
-attachments when composing, unified inbox, the NSIS installer, and signed
-in-app updates from GitHub Releases are in place. Downloads and the update feed
-live at https://github.com/bdprk/ae-mail.
+reply, a full-width reader header, rich native reading, drafting, outbox
+delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
+installer, and signed in-app updates from GitHub Releases are in place.
+Downloads and the update feed live at https://github.com/bdprk/ae-mail.
 
 The installer is not signed with a publicly trusted code-signing certificate
 yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on
