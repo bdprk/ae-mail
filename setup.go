@@ -109,7 +109,8 @@ func (a *app) setupView(c *ui.Context) {
 }
 
 func (a *app) setupBrand(c *ui.Context) {
-	ui.Column(c).AlignItems(ui.Center).Gap(8).Children(func() {
+	brand := ui.Column(c).AlignItems(ui.Center).Gap(8)
+	brand.Opacity(brand.AnimateTo("setup-brand-in", 1, ui.Animation{Duration: 240 * time.Millisecond, NonMotion: true})).Children(func() {
 		ui.Image(c, logoBitmap).Size(58, 58).Radius(15)
 		ui.Text(c, "AE Mail").FontSize(24).Bold()
 	})

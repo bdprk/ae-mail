@@ -1,0 +1,318 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"ae-mail/internal/mail"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// bulkBar is the selection toolbar that appears above the message list when
+// more than one message is chosen. It keeps every action visible and gives the
+// user one place to clear the selection.
+func (a *app) bulkBar(c *ui.Context) {
+	n := a.selectedIDs.Len()
+	if n < 2 {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).FillWidth().Padding(6, 16).Gap(2).AlignItems(ui.Center).
+		Background(ui.RGBA(47, 111, 237, 0.08)).Children(func() {
+		ui.Text(c, fmt.Sprintf("已选 %d 封", n)).FontSize(11.5).Bold().SingleLine().Width(62)
+		ui.Spacer(c)
+		a.bulkIconButton(c, "check", "标记已读", func() { a.bulkSeen(true) })
+		a.bulkIconButton(c, "mail", "标记未读", func() { a.bulkSeen(false) })
+		star := ui.ButtonBase(c).Label("星标").Tooltip("星标").Width(28).Height(26).Center()
+		if star.Hovered() {
+			star.Background(t.SurfaceHover)
+		}
+		star.Radius(5).Children(func() {
+			ui.Icon(c, icon("star")).FontSize(13).TextColor(t.TextMuted)
+		})
+		star.Menu(func(m *ui.Menu) {
+			if m.Item("加星标").Chosen() {
+				a.bulkStar(true)
+			}
+			if m.Item("取消星标").Chosen() {
+				a.bulkStar(false)
+			}
+		})
+		a.bulkIconButton(c, "archive", "归档", func() { a.bulkMove("archive") })
+		a.bulkIconButton(c, "trash-2", "删除", func() { a.bulkMove("trash") })
+		move := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(28).Height(26).Center()
+		if move.Hovered() {
+			move.Background(t.SurfaceHover)
+		}
+		move.Radius(5).Children(func() {
+			ui.Icon(c, icon("folder")).FontSize(13).TextColor(t.TextMuted)
+		})
+		move.Menu(func(m *ui.Menu) {
+			for _, f := range a.folders {
+				if f.ID == a.folder || f.ID == "unified" || f.ID == "starred" || f.ID == "drafts" {
+					continue
+				}
+				f := f
+				if m.Item(f.Name).Chosen() {
+					a.bulkMove(f.ID)
+				}
+			}
+		})
+		a.bulkIconButton(c, "x", "取消选择", func() {
+			a.selectedIDs.Clear()
+			a.refresh()
+		})
+	})
+}
+
+func (a *app) bulkIconButton(c *ui.Context, iconName, label string, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(28).Height(26).Center()
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	b.Radius(5).Children(func() {
+		ui.Icon(c, icon(iconName)).FontSize(13).TextColor(t.TextMuted)
+	})
+	if b.Clicked() {
+		fn()
+	}
+}
+
+func (a *app) selectedMessages() []Message {
+	ids := map[string]bool{}
+	for id := range a.selectedIDs.All() {
+		ids[id] = true
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	msgs := a.visibleMessages()
+	out := make([]Message, 0, len(ids))
+	for _, msg := range msgs {
+		if ids[msg.ID] {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+// bulkSeen marks every chosen message read or unread locally, then applies the
+// flag on the server in one connection per account/folder group.
+func (a *app) bulkSeen(seen bool) {
+	msgs := a.selectedMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	for _, msg := range msgs {
+		wasUnread := msg.Unread
+		a.applySeenLocal(msg.ID, seen)
+		if seen && wasUnread {
+			a.bumpFolderUnread(a.folderFor(&msg), -1)
+		} else if !seen && !wasUnread {
+			a.bumpFolderUnread(a.folderFor(&msg), 1)
+		}
+		if a.store != nil && msg.AccountID != "demo" {
+			msg := msg
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				_ = a.store.SetSeen(ctx, msg.AccountID, a.folderFor(&msg), msg.UID, seen)
+			}()
+		}
+	}
+	a.selectedIDs.Clear()
+	a.status = "已更新选中邮件"
+	a.refresh()
+	a.bulkServerFlag(msgs, "\\Seen", seen)
+}
+
+func (a *app) bulkStar(value bool) {
+	msgs := a.selectedMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	for _, msg := range msgs {
+		a.applyStarLocal(msg.ID, value)
+		if !value && a.folder == "starred" {
+			a.removeMessage(msg.ID)
+		}
+		if a.store != nil && msg.AccountID != "demo" {
+			msg := msg
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				_ = a.store.SetFlagged(ctx, msg.AccountID, a.folderFor(&msg), msg.UID, value)
+			}()
+		}
+	}
+	a.selectedIDs.Clear()
+	a.status = "已更新星标"
+	a.refresh()
+	a.bulkServerFlag(msgs, "flagged", value)
+}
+
+func (a *app) bulkMove(targetID string) {
+	msgs := a.selectedMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	var target *Folder
+	for i := range a.folders {
+		if a.folders[i].ID == targetID {
+			target = &a.folders[i]
+			break
+		}
+	}
+	if target == nil {
+		a.err = "找不到目标文件夹"
+		return
+	}
+	targetRemote := a.remoteForFolder(target.ID)
+	if target.ID == a.folder {
+		a.selectedIDs.Clear()
+		return
+	}
+	for _, msg := range msgs {
+		a.removeMessage(msg.ID)
+	}
+	a.selectedIDs.Clear()
+	a.status = "已移动到" + target.Name
+	a.refresh()
+
+	// Demo messages have no server to update.
+	if msgs[0].AccountID == "demo" {
+		return
+	}
+	type groupKey struct{ account, folder string }
+	groups := map[groupKey][]Message{}
+	for _, msg := range msgs {
+		if msg.AccountID == "demo" {
+			continue
+		}
+		key := groupKey{msg.AccountID, a.folderFor(&msg)}
+		groups[key] = append(groups[key], msg)
+	}
+	for key, group := range groups {
+		key, group := key, group
+		go func() {
+			acc := a.accountByID(key.account)
+			if acc == nil {
+				return
+			}
+			secret := a.secretForAccount(acc)
+			if secret == "" {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+			if err != nil {
+				a.update(func() { a.err = connectionError(err) })
+				return
+			}
+			defer client.Close()
+			remote := a.remoteForFolder(key.folder)
+			for _, msg := range group {
+				err := client.Move(ctx, remote, msg.UID, targetRemote)
+				if err != nil && isStandardFolder(target.ID) {
+					if cerr := client.CreateFolder(ctx, targetRemote); cerr == nil {
+						err = client.Move(ctx, remote, msg.UID, targetRemote)
+					}
+				}
+				if err != nil {
+					a.update(func() { a.err = connectionError(err) })
+					return
+				}
+				if a.store != nil {
+					uid := msg.UID
+					go func() {
+						sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer scancel()
+						_ = a.store.MoveMessage(sctx, key.account, key.folder, uid, target.ID)
+					}()
+				}
+			}
+		}()
+	}
+}
+
+// bulkServerFlag updates a flag on the server once per account/folder group.
+func (a *app) bulkServerFlag(msgs []Message, flag string, value bool) {
+	type groupKey struct{ account, folder string }
+	groups := map[groupKey][]Message{}
+	for _, msg := range msgs {
+		if msg.AccountID == "demo" {
+			continue
+		}
+		key := groupKey{msg.AccountID, a.folderFor(&msg)}
+		groups[key] = append(groups[key], msg)
+	}
+	for key, group := range groups {
+		key, group := key, group
+		go func() {
+			acc := a.accountByID(key.account)
+			if acc == nil {
+				return
+			}
+			secret := a.secretForAccount(acc)
+			if secret == "" {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+			if err != nil {
+				a.update(func() { a.err = connectionError(err) })
+				return
+			}
+			defer client.Close()
+			remote := a.remoteForFolder(key.folder)
+			for _, msg := range group {
+				if err := client.SetFlag(ctx, remote, msg.UID, flag, value); err != nil {
+					a.update(func() { a.err = connectionError(err) })
+					return
+				}
+			}
+		}()
+	}
+}
+
+func (a *app) applySeenLocal(id string, seen bool) {
+	for i := range a.messages {
+		if a.messages[i].ID == id {
+			a.messages[i].Unread = !seen
+		}
+	}
+	for i := range a.searchHits {
+		if a.searchHits[i].ID == id {
+			a.searchHits[i].Unread = !seen
+		}
+	}
+}
+
+func (a *app) applyStarLocal(id string, value bool) {
+	for i := range a.messages {
+		if a.messages[i].ID == id {
+			a.messages[i].Starred = value
+		}
+	}
+	for i := range a.searchHits {
+		if a.searchHits[i].ID == id {
+			a.searchHits[i].Starred = value
+		}
+	}
+}
+
+func bulkSummary(msgs []Message) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	if len(msgs) == 1 {
+		return strings.TrimSpace(msgs[0].Subject)
+	}
+	return fmt.Sprintf("%d 封邮件", len(msgs))
+}

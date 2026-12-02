@@ -227,8 +227,8 @@ func (a *app) composeView(c *ui.Context) {
 						}
 					})
 				}
-				if co.original != nil && co.original.HasFiles {
-					ui.Text(c, "原邮件带有附件；如需随信转发，请在此手动添加").FontSize(12).TextColor(t.TextMuted)
+				if co.original != nil && co.original.HasFiles && len(co.attachments) == 0 {
+					ui.Text(c, "原邮件附件还没有下载；打开原邮件里的附件后再转发，或在此手动添加").FontSize(12).TextColor(t.TextMuted)
 				}
 			})
 		})

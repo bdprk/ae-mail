@@ -35,24 +35,36 @@ type Folder struct {
 	Selected   bool
 }
 
+// Attachment is one file carried by a message. Data is empty until the full
+// message has been fetched or read from the local cache.
+type Attachment struct {
+	Filename    string
+	ContentType string
+	ContentID   string
+	Inline      bool
+	Size        int
+	Data        []byte
+}
+
 // Message is the data the list and the reading pane show.
 type Message struct {
-	ID        string
-	AccountID string
-	Folder    string
-	UID       uint32
-	FromName  string
-	FromEmail string
-	To        []string
-	Cc        []string
-	Subject   string
-	Preview   string
-	Body      string
-	HTML      string
-	Date      time.Time
-	Unread    bool
-	Starred   bool
-	HasFiles  bool
+	ID          string
+	AccountID   string
+	Folder      string
+	UID         uint32
+	FromName    string
+	FromEmail   string
+	To          []string
+	Cc          []string
+	Subject     string
+	Preview     string
+	Body        string
+	HTML        string
+	Attachments []Attachment
+	Date        time.Time
+	Unread      bool
+	Starred     bool
+	HasFiles    bool
 }
 
 func demoAccounts() []Account {
@@ -98,7 +110,16 @@ func demoMessages() []Message {
 			Subject: "[ae-mail] Your build succeeded",
 			Preview: "The Windows amd64 build finished in 2m 14s. All checks passed.",
 			Body:    "Your build succeeded.\n\nRepository: ae-mail/ae-mail\nWorkflow: build-windows\nBranch: main\nCommit: 4f7c2a1\n\nAll checks passed. The installer artifact is ready to download.",
-			Date:    now.Add(-1 * time.Hour), Unread: true, HasFiles: true,
+			HTML: `<h2>Build succeeded</h2>
+<p>Repository: <strong>ae-mail/ae-mail</strong><br>Workflow: build-windows<br>Branch: main<br>Commit: 4f7c2a1</p>
+<p><img src="cid:ae-logo" width="48" height="48" alt="AE Mail"> All checks passed. The installer artifact is ready to download.</p>
+<ul><li>Windows amd64 build finished in 2m 14s</li><li>Installer and SHA-256 checksums attached</li></ul>
+<p><a href="https://github.com/ae-mail/ae-mail/actions">View the workflow run</a></p>`,
+			Attachments: []Attachment{
+				demoAttachment("build.log", "build windows/amd64\nall checks passed\nartifact: ae-mail-setup.exe\n"),
+				{Filename: "ae-logo.png", ContentType: "image/png", ContentID: "ae-logo", Inline: true, Size: len(logoPNG), Data: logoPNG},
+			},
+			Date: now.Add(-1 * time.Hour), Unread: true, HasFiles: true,
 		},
 		{
 			ID: "m3", AccountID: "demo", Folder: "inbox", UID: 3,
@@ -116,7 +137,10 @@ func demoMessages() []Message {
 			Subject: "Your receipt from Apple",
 			Preview: "Thank you for your purchase. Your invoice is attached.",
 			Body:    "Thank you for your purchase.\n\nOrder ID: W123456789\nItem: iCloud+ 200 GB\nTotal: ¥21.00\n\nYour invoice is attached to this message.",
-			Date:    now.Add(-6 * time.Hour), Unread: false, HasFiles: true,
+			Attachments: []Attachment{
+				demoAttachment("invoice-W123456789.txt", "Apple invoice\nOrder: W123456789\niCloud+ 200 GB\nTotal: 21.00 CNY\n"),
+			},
+			Date: now.Add(-6 * time.Hour), Unread: false, HasFiles: true,
 		},
 		{
 			ID: "m5", AccountID: "demo", Folder: "inbox", UID: 5,
@@ -152,7 +176,10 @@ func demoMessages() []Message {
 			Subject: "Your invoice for November",
 			Preview: "Payment received. Thank you for your business.",
 			Body:    "Payment received.\n\nInvoice: INV-2026-11-0042\nAmount: $19.00\nStatus: Paid\n\nThank you for your business.",
-			Date:    now.Add(-4 * 24 * time.Hour), Unread: false, HasFiles: true,
+			Attachments: []Attachment{
+				demoAttachment("receipt-INV-2026-11-0042.txt", "Stripe receipt\nInvoice: INV-2026-11-0042\nAmount: $19.00\nStatus: paid\n"),
+			},
+			Date: now.Add(-4 * 24 * time.Hour), Unread: false, HasFiles: true,
 		},
 		{
 			ID: "draft:demo-plan", AccountID: "demo", Folder: "drafts", UID: 9,
@@ -163,6 +190,11 @@ func demoMessages() []Message {
 			Date:    now.Add(-2 * time.Hour), Unread: false,
 		},
 	}
+}
+
+func demoAttachment(name, content string) Attachment {
+	data := []byte(content)
+	return Attachment{Filename: name, ContentType: "text/plain; charset=utf-8", Size: len(data), Data: data}
 }
 
 // MessageID returns the RFC 5322 identifier without angle brackets, as the

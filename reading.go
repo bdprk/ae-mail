@@ -2,13 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"ae-mail/internal/mail"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 )
 
 func (a *app) readingView(c *ui.Context) {
@@ -63,31 +72,405 @@ func (a *app) readingView(c *ui.Context) {
 			})
 			return
 		}
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).MaxWidth(760).Padding(28, 30).Gap(14).Children(func() {
-				for _, para := range strings.Split(strings.ReplaceAll(msg.Body, "\r\n", "\n"), "\n\n") {
-					para = strings.TrimSpace(para)
-					if para == "" {
-						continue
-					}
-					ui.Text(c, para).FontSize(14).LineHeight(1.55).Selectable().Wrap()
+		if msg.HasFiles && len(msg.Attachments) == 0 && msg.AccountID != "demo" && !isDraftMessage(*msg) {
+			// A cached body has no attachment bytes; fetch them once when the
+			// message is opened. The attachments bar shows the progress.
+			a.ensureAttachments(msg)
+		}
+		body := ui.Column(c).Fill().Children(func() {
+			if a.richBody && strings.TrimSpace(msg.HTML) != "" && !isDraftMessage(*msg) {
+				a.richBodyView(c, msg)
+			} else {
+				a.plainBodyView(c, msg)
+			}
+			if msg.HasFiles && !isDraftMessage(*msg) {
+				a.attachmentsView(c, msg)
+			}
+		})
+		body.Opacity(body.AnimateTo("read-body-"+msg.ID, 1, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true}))
+	})
+}
+
+// plainBodyView is the quiet, selectable plain-text reader. It keeps the
+// message's paragraph rhythm and stays out of the way.
+func (a *app) plainBodyView(c *ui.Context, msg *Message) {
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).MaxWidth(760).Padding(24, 28).Gap(14).Children(func() {
+			body := strings.ReplaceAll(msg.Body, "\r\n", "\n")
+			for _, para := range strings.Split(body, "\n\n") {
+				para = strings.TrimSpace(para)
+				if para == "" {
+					continue
 				}
-				if msg.HasFiles && !isDraftMessage(*msg) {
-					ui.Box(c).Padding(12).Radius(10).Background(t.SurfaceHover).Border(1, t.Border).Children(func() {
-						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(32, 32).Radius(8).Background(t.Surface).Center().Children(func() {
-								ui.Icon(c, icon("paperclip")).FontSize(16).TextColor(t.TextMuted)
-							})
-							ui.Column(c).Gap(1).Children(func() {
-								ui.Text(c, "附件").FontSize(13).Bold()
-								ui.Text(c, "原邮件带有附件，可在原客户端下载").FontSize(11.5).TextColor(t.TextMuted)
-							})
-						})
-					})
-				}
-			})
+				a.plainParagraph(c, para)
+			}
+			if strings.TrimSpace(msg.Body) == "" {
+				ui.Text(c, "这封邮件没有可显示的正文。").FontSize(13).TextColor(c.Theme().TextMuted)
+			}
 		})
 	})
+}
+
+// plainParagraph renders one plain-text paragraph and makes bare URLs and
+// addresses clickable, with a context menu that copies the target.
+func (a *app) plainParagraph(c *ui.Context, text string) {
+	t := c.Theme()
+	matches := plainLinkRE.FindAllStringIndex(text, -1)
+	ui.RichText(c).FontSize(14).LineHeight(1.6).Selectable().Children(func() {
+		last := 0
+		for _, loc := range matches {
+			if loc[0] > last {
+				ui.Text(c, text[last:loc[0]])
+			}
+			raw := text[loc[0]:loc[1]]
+			label, href := raw, raw
+			if strings.Contains(raw, "@") && !strings.HasPrefix(strings.ToLower(raw), "mailto:") {
+				href = "mailto:" + raw
+			}
+			link := ui.Link(c, label, href).TextColor(t.Accent).Underline()
+			link.ContextMenu(func(m *ui.Menu) {
+				if m.Item("复制链接").Chosen() {
+					mygo.Clipboard.WriteText(href)
+					a.status = "已复制链接"
+					a.refresh()
+				}
+			})
+			last = loc[1]
+		}
+		if last < len(text) {
+			ui.Text(c, text[last:])
+		}
+	})
+}
+
+// richBodyView turns the message's HTML into MyGo's native rich text. It
+// keeps headings, lists, quotations, links, bold/italic and inline code, and
+// never executes or loads remote content.
+func (a *app) richBodyView(c *ui.Context, msg *Message) {
+	html := inlineCIDImages(msg.HTML, msg.Attachments)
+	if cached := a.remoteHTML[msg.ID]; cached != "" {
+		html = cached
+	}
+	hasRemote := hasRemoteImages(html)
+	if !a.remoteImages[msg.ID] {
+		html = removeRemoteImages(html)
+	}
+	text := richtext.ParseHTML(sanitizeEmailHTML(html))
+	if text.Len() == 0 {
+		a.plainBodyView(c, msg)
+		return
+	}
+	doc := richtext.NewDocument(text)
+	ui.Column(c).Grow(1).Padding(12, 24).Children(func() {
+		theme := richtext.DefaultTheme(c.Theme())
+		theme.Link = c.Theme().Accent
+		theme.ParagraphSpacing = 0.55
+		theme.Headings = [6]richtext.HeadingStyle{
+			{Size: 1.35, Weight: 700, Top: 0.5, Bottom: 0.2},
+			{Size: 1.22, Weight: 700, Top: 0.45, Bottom: 0.18},
+			{Size: 1.12, Weight: 650, Top: 0.4, Bottom: 0.16},
+			{Size: 1.05, Weight: 650, Top: 0.35, Bottom: 0.14},
+			{Size: 1.0, Weight: 650, Top: 0.3, Bottom: 0.12},
+			{Size: 0.98, Weight: 650, Top: 0.25, Bottom: 0.1},
+		}
+		if hasRemote && !a.remoteImages[msg.ID] {
+			a.remoteImageBanner(c, msg)
+		}
+		richtext.EditorBase(c, doc, richtext.EditorOptions{
+			Label:    "邮件正文",
+			Font:     ui.Font{Size: 14, LineHeight: 1.55},
+			Theme:    theme,
+			ReadOnly: true,
+			OnLink: func(url string) {
+				if ui.SafeToOpen(url) {
+					go func() { _ = mygo.Shell.OpenExternal(url) }()
+				}
+			},
+			Menu: func(m *ui.Menu) {
+				if link := linkAtCaret(doc); link != "" {
+					if m.Item("复制链接").Chosen() {
+						mygo.Clipboard.WriteText(link)
+						a.status = "已复制链接"
+						a.refresh()
+					}
+					if m.Item("在浏览器中打开").Chosen() {
+						if ui.SafeToOpen(link) {
+							go func() { _ = mygo.Shell.OpenExternal(link) }()
+						}
+					}
+					m.Separator()
+				}
+				m.EditItems()
+			},
+		}).Fill()
+	})
+}
+
+// attachmentsView lists the files carried by the message. A cached message
+// without bytes offers a download action; a fetched message can open or save
+// each file.
+func (a *app) attachmentsView(c *ui.Context, msg *Message) {
+	files := fileAttachments(msg.Attachments)
+	if len(files) == 0 {
+		if len(msg.Attachments) > 0 {
+			return // inline images are shown in the body
+		}
+		if !msg.HasFiles {
+			return
+		}
+		key := msg.ID
+		if key == "" {
+			key = fmt.Sprintf("%s:%d", msg.AccountID, msg.UID)
+		}
+		t := c.Theme()
+		ui.Row(c).FillWidth().Padding(8, 24).Gap(8).AlignItems(ui.Center).
+			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+			ui.Icon(c, icon("paperclip")).FontSize(13).TextColor(t.TextMuted)
+			if a.loadingAttachments[key] || a.loadingBody[key] {
+				spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+				spin.Rotate(spin.Loop("attach-spin", time.Second, ui.Linear) * 360)
+				ui.Text(c, "正在下载附件…").FontSize(11.5).TextColor(t.TextMuted)
+				return
+			}
+			if err := a.bodyErr[key]; err != "" {
+				ui.Text(c, err).FontSize(11.5).TextColor(t.Danger).Grow(1).SingleLine()
+				if ui.Button(c, "重试").FontSize(11).Clicked() {
+					delete(a.bodyErr, key)
+					delete(a.loadingBody, key)
+					delete(a.loadingAttachments, key)
+					a.ensureAttachments(msg)
+					a.refresh()
+				}
+				return
+			}
+			ui.Text(c, "附件尚未下载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+			if ui.Button(c, "下载附件").FontSize(11).Clicked() {
+				a.ensureAttachments(msg)
+				a.refresh()
+			}
+		})
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().Padding(12, 24, 16, 24).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
+			title := fmt.Sprintf("附件 · %d 个", len(files))
+			ui.Text(c, title).FontSize(12).Bold().TextColor(t.TextMuted)
+			ui.Spacer(c)
+		})
+		ui.Row(c).Wrap().Gap(8).Padding(8, 0, 0, 0).Children(func() {
+			for _, att := range files {
+				att := att
+				card := ui.Box(c).Width(238).Padding(9).Radius(9).Border(1, t.Border)
+				bg := t.SurfaceHover
+				if card.Hovered() {
+					bg = t.SurfacePressed
+				}
+				card.Background(card.AnimateColor("attach-bg-"+att.Filename, bg, ui.Animation{Duration: 120 * time.Millisecond})).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(28, 28).Radius(7).Background(t.Surface).Center().Children(func() {
+							ui.Icon(c, icon(attachmentIcon(att))).FontSize(14).TextColor(t.TextMuted)
+						})
+						ui.Column(c).Grow(1).Gap(1).Children(func() {
+							ui.Text(c, att.Filename).FontSize(11.5).SingleLine()
+							ui.Text(c, formatBytes(att.Size)).FontSize(10.5).TextColor(t.TextMuted)
+						})
+						if ui.ButtonBase(c).Label("打开附件").Tooltip("打开").Width(24).Height(24).Center().Children(func() {
+							ui.Icon(c, icon("external-link")).FontSize(12).TextColor(t.TextMuted)
+						}).Clicked() {
+							a.openAttachment(msg, att)
+						}
+						if ui.ButtonBase(c).Label("保存附件").Tooltip("保存").Width(24).Height(24).Center().Children(func() {
+							ui.Icon(c, icon("download")).FontSize(12).TextColor(t.TextMuted)
+						}).Clicked() {
+							a.saveAttachment(msg, att)
+						}
+					})
+				})
+			}
+		})
+	})
+}
+
+func (a *app) remoteImageBanner(c *ui.Context, msg *Message) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
+		ui.Icon(c, icon("eye")).FontSize(13).TextColor(t.TextMuted)
+		ui.Text(c, "远程图片已阻止").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+		if a.loadingRemote[msg.ID] {
+			spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+			spin.Rotate(spin.Loop("remote-spin", time.Second, ui.Linear) * 360)
+			ui.Text(c, "正在加载图片…").FontSize(11.5).TextColor(t.TextMuted)
+		} else if ui.Button(c, "显示图片").FontSize(11.5).Clicked() {
+			a.loadRemoteImages(msg)
+		}
+	})
+}
+
+func (a *app) loadRemoteImages(msg *Message) {
+	if msg == nil || a.loadingRemote[msg.ID] {
+		return
+	}
+	a.loadingRemote[msg.ID] = true
+	a.refresh()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		html := msg.HTML
+		if cached := a.remoteHTML[msg.ID]; cached != "" {
+			html = cached
+		}
+		loaded, any := fetchRemoteImages(ctx, html)
+		a.update(func() {
+			delete(a.loadingRemote, msg.ID)
+			if any {
+				a.remoteHTML[msg.ID] = loaded
+				a.remoteImages[msg.ID] = true
+				a.status = "已显示远程图片"
+			} else {
+				a.err = "远程图片加载失败"
+			}
+			a.refresh()
+		})
+	}()
+}
+
+var remoteImgRE = regexp.MustCompile(`(?is)<img[^>]+src\s*=\s*["'](https?://[^"']+)["']`)
+
+func hasRemoteImages(html string) bool { return remoteImgRE.MatchString(html) }
+
+func removeRemoteImages(html string) string {
+	return remoteImgRE.ReplaceAllString(html, "")
+}
+
+func fetchRemoteImages(ctx context.Context, html string) (string, bool) {
+	matches := remoteImgRE.FindAllStringSubmatch(html, -1)
+	if len(matches) == 0 {
+		return html, false
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	seen := map[string]string{}
+	total := 0
+	any := false
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		src := match[1]
+		if data, ok := seen[src]; ok {
+			html = strings.ReplaceAll(html, src, data)
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "AE-Mail/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+		resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "image/") {
+			continue
+		}
+		if total+len(data) > 20<<20 {
+			continue
+		}
+		total += len(data)
+		uri := "data:" + resp.Header.Get("Content-Type") + ";base64," + base64.StdEncoding.EncodeToString(data)
+		seen[src] = uri
+		html = strings.ReplaceAll(html, src, uri)
+		any = true
+	}
+	return html, any
+}
+
+func attachmentIcon(att Attachment) string {
+	ct := strings.ToLower(att.ContentType)
+	switch {
+	case strings.HasPrefix(ct, "image/"):
+		return "eye"
+	case strings.Contains(ct, "pdf"):
+		return "file-text"
+	default:
+		return "file-text"
+	}
+}
+
+func (a *app) openAttachment(msg *Message, att Attachment) {
+	if len(att.Data) == 0 {
+		a.ensureAttachments(msg)
+		a.status = "正在下载附件…"
+		a.win.Invalidate()
+		return
+	}
+	path, err := writeAttachmentTemp(att)
+	if err != nil {
+		a.err = "无法打开附件：" + err.Error()
+		a.win.Invalidate()
+		return
+	}
+	if err := mygo.Shell.OpenPath(path); err != nil {
+		a.err = "无法打开附件：" + err.Error()
+	} else {
+		a.status = "已打开 " + att.Filename
+	}
+	a.win.Invalidate()
+}
+
+func (a *app) saveAttachment(msg *Message, att Attachment) {
+	if len(att.Data) == 0 {
+		a.ensureAttachments(msg)
+		a.status = "正在下载附件…"
+		a.win.Invalidate()
+		return
+	}
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      a.win,
+			Title:       "保存附件",
+			DefaultPath: safeAttachmentName(att.Filename),
+		})
+		if err != nil || path == "" {
+			return
+		}
+		if err := os.WriteFile(path, att.Data, 0o600); err != nil {
+			a.update(func() {
+				a.err = "保存附件失败：" + err.Error()
+				a.win.Invalidate()
+			})
+			return
+		}
+		mygo.Shell.ShowItemInFolder(path)
+		a.update(func() {
+			a.status = "已保存 " + att.Filename
+			a.win.Invalidate()
+		})
+	}()
+}
+
+func writeAttachmentTemp(att Attachment) (string, error) {
+	dir := filepath.Join(os.TempDir(), "ae-mail-attachments")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	name := safeAttachmentName(att.Filename)
+	path := filepath.Join(dir, fmt.Sprintf("%d-%s", time.Now().UnixNano(), name))
+	if err := os.WriteFile(path, att.Data, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func safeAttachmentName(name string) string {
+	name = filepath.Base(strings.TrimSpace(name))
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		name = "attachment"
+	}
+	return strings.NewReplacer("<", "_", ">", "_", ":", "_", `"`, "_", "/", "_", `\`, "_", "|", "_", "?", "_", "*", "_").Replace(name)
 }
 
 func (a *app) readingHeader(c *ui.Context, msg *Message) {
@@ -107,6 +490,16 @@ func (a *app) readingHeader(c *ui.Context, msg *Message) {
 					a.win.Invalidate()
 				}
 				return
+			}
+			if strings.TrimSpace(msg.HTML) != "" {
+				label := "纯文本"
+				if !a.richBody {
+					label = "富文本"
+				}
+				if ui.Button(c, label).FontSize(11).Padding(4, 8).Clicked() {
+					a.richBody = !a.richBody
+					a.win.Invalidate()
+				}
 			}
 			ui.Toolbar(c, func() {
 				a.iconButton(c, "reply", "回复", func() { a.openReply(msg, false) })
@@ -326,3 +719,74 @@ func (a *app) setSeenByID(msg *Message, seen bool) {
 		}
 	}()
 }
+
+var emailBlockRE = regexp.MustCompile(`(?is)<(script|style|iframe|object|embed|form)[^>]*>.*?</(script|style|iframe|object|embed|form)>`)
+var emailEventRE = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
+
+// sanitizeEmailHTML removes the parts of an email body that have no place in
+// a native reader. Rich text parsing never executes scripts, but stripping
+// them keeps their text from appearing as content; links still go through
+// ui.SafeToOpen in the reader.
+func sanitizeEmailHTML(s string) string {
+	s = emailBlockRE.ReplaceAllString(s, "")
+	s = emailEventRE.ReplaceAllString(s, "")
+	return s
+}
+
+func fileAttachments(atts []Attachment) []Attachment {
+	out := make([]Attachment, 0, len(atts))
+	for _, att := range atts {
+		if !att.Inline {
+			out = append(out, att)
+		}
+	}
+	return out
+}
+
+func attachmentsHaveData(atts []Attachment) bool {
+	for _, att := range atts {
+		if len(att.Data) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// inlineCIDImages resolves cid: references in an HTML body to the bytes the
+// MIME parser already decoded. The native rich text reader decodes data: image
+// URIs and shows them in place; nothing is fetched from the network.
+func inlineCIDImages(html string, atts []Attachment) string {
+	for _, att := range atts {
+		if att.ContentID == "" || len(att.Data) == 0 || !strings.HasPrefix(strings.ToLower(att.ContentType), "image/") {
+			continue
+		}
+		data := "data:" + att.ContentType + ";base64," + base64.StdEncoding.EncodeToString(att.Data)
+		ids := []string{att.ContentID, url.PathEscape(att.ContentID), url.QueryEscape(att.ContentID)}
+		for _, id := range ids {
+			html = strings.ReplaceAll(html, "cid:"+id, data)
+			html = strings.ReplaceAll(html, "cid:<"+id+">", data)
+		}
+	}
+	return html
+}
+
+func linkAtCaret(doc *richtext.Document) string {
+	if doc == nil {
+		return ""
+	}
+	_, caret := doc.Selection()
+	text := doc.Text()
+	if caret > 0 {
+		if link := text.AttributesAt(caret - 1).Link; link != "" {
+			return link
+		}
+	}
+	if caret < text.Len() {
+		if link := text.AttributesAt(caret).Link; link != "" {
+			return link
+		}
+	}
+	return ""
+}
+
+var plainLinkRE = regexp.MustCompile(`(?i)(https?://[^\s<>"']+|mailto:[^\s<>"']+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,})`)

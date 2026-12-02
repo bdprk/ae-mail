@@ -125,3 +125,39 @@ func TestCleanPreviewLimit(t *testing.T) {
 		t.Errorf("preview length = %d, want <= %d", len([]rune(got)), previewRuneLimit+1)
 	}
 }
+
+func TestParseMessageInlineImage(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\n" +
+		"Subject: Inline\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/related; boundary=\"rel\"\r\n" +
+		"\r\n" +
+		"--rel\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"\r\n" +
+		"<p><img src=\"cid:logo@example\" alt=\"Logo\"></p>\r\n" +
+		"--rel\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-ID: <logo@example>\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"\r\n" +
+		"iVBORw0KGgo=\r\n" +
+		"--rel--\r\n")
+	message, err := parseMessage(raw, MessageSummary{}, nil)
+	if err != nil {
+		t.Fatalf("parseMessage() error = %v", err)
+	}
+	if len(message.Attachments) != 1 {
+		t.Fatalf("Attachments = %d, want 1", len(message.Attachments))
+	}
+	att := message.Attachments[0]
+	if !att.Inline {
+		t.Error("Inline = false, want true")
+	}
+	if att.ContentID != "logo@example" {
+		t.Errorf("ContentID = %q, want logo@example", att.ContentID)
+	}
+	if att.ContentType != "image/png" {
+		t.Errorf("ContentType = %q", att.ContentType)
+	}
+}

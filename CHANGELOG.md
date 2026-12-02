@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.5
+
+- Rich native HTML mail reading with headings, lists, links, and inline
+  `cid:` images; remote images load only after explicit consent.
+- Link context menus can copy the target or open it in the browser; plain-text
+  URLs are linkified too.
+- Received attachments can be opened or saved; inline images render in place.
+- Multi-select bulk actions: read/unread, star, archive, delete, and move.
+- Window size is clamped to the work area and centered; the caption strip is
+  verified at 100%, 125%, and 150% scaling.
+- Attachment and link handling tests, bulk-selection tests, and richer visual
+  screenshots.
+
 ## 1.0.4
 
 - 更新源与下载迁移到 `bdprk/ae-mail`；安装包、增量包、校验和与更新清单统一从该仓库发布。

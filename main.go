@@ -31,12 +31,12 @@ func main() {
 		a.applyTheme()
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:             "AE Mail",
-			Width:             1180,
-			Height:            780,
+			Width:             1000,
+			Height:            640,
 			UseContentSize:    true,
-			MinWidth:          960,
-			MinHeight:         620,
-			StateKey:          "main",
+			MinWidth:          860,
+			MinHeight:         560,
+			StateKey:          "main-v2",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			TitleBarHeight:    captionStripHeight,
 			HideWindowButtons: true,
@@ -45,6 +45,7 @@ func main() {
 		})
 		a.win.OnClosed(func() { a.closed = true })
 		mainWindowChrome = chromeFor(a.win)
+		a.win.Center()
 		rootView = a.view
 		a.win.Show()
 		a.win.Invalidate()

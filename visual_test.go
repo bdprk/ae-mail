@@ -44,10 +44,23 @@ func TestScreenshots(t *testing.T) {
 		saveTester(t, tt, fmt.Sprintf("%s/main-%s.png", dir, scaleName(scale)))
 	}
 
+	a.selected = 1
+	a.richBody = true
+	tt := ui.NewTester(a.view, 1280, 820)
+	saveTester(t, tt, dir+"/rich-message.png")
+
+	a.selectedIDs.Add("m1")
+	a.selectedIDs.Add("m2")
+	a.selectedIDs.Add("m3")
+	a.selected = 1
+	tt = ui.NewTester(a.view, 1280, 820)
+	saveTester(t, tt, dir+"/bulk.png")
+	a.selectedIDs.Clear()
+
 	a.accounts = nil
 	a.activeAccount = ""
 	a.setup = newSetupState()
-	tt := ui.NewTester(a.view, 1280, 900)
+	tt = ui.NewTester(a.view, 1280, 900)
 	saveTester(t, tt, dir+"/setup.png")
 
 	s := newSetupState()

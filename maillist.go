@@ -12,6 +12,10 @@ func (a *app) messageListView(c *ui.Context) {
 	t := c.Theme()
 	a.ensureSearch()
 	msgs := a.visibleMessages()
+	if a.search != a.lastSearch || a.filter != a.lastFilter {
+		a.lastSearch, a.lastFilter = a.search, a.filter
+		a.selectedIDs.Clear()
+	}
 	if a.selected >= len(msgs) {
 		a.selected = len(msgs) - 1
 	}
@@ -46,11 +50,13 @@ func (a *app) messageListView(c *ui.Context) {
 			ui.Row(c).Children(func() {
 				if ui.Segmented(c, &a.filter, "全部", "未读", "星标", "附件").Changed() {
 					a.selected = 0
+					a.selectedIDs.Clear()
 				}
 			})
 		})
 		ui.Divider(c)
 		a.undoBar(c)
+		a.bulkBar(c)
 
 		if len(msgs) == 0 {
 			empty := "这里还没有邮件"
@@ -72,9 +78,10 @@ func (a *app) messageListView(c *ui.Context) {
 			return
 		}
 
-		ui.List(c, &a.list, len(msgs)).Grow(1).Rows(func(row ui.ListRow) {
+		list := ui.List(c, &a.list, len(msgs)).Grow(1).Rows(func(row ui.ListRow) {
 			a.messageRow(row, msgs)
 		})
+		list.Opacity(list.AnimateTo(fmt.Sprintf("list-%s-%d", a.folder, a.filter), 1, ui.Animation{Duration: 180 * time.Millisecond, NonMotion: true}))
 	})
 }
 
@@ -93,9 +100,10 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 		return
 	}
 
+	selected := row.Selected() || a.selectedIDs.Has(m.ID)
 	bg := ui.Transparent
 	switch {
-	case row.Selected():
+	case selected:
 		bg = ui.Hex("#e7efff")
 		if t.Dark {
 			bg = ui.Hex("#23324d")

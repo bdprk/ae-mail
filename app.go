@@ -25,12 +25,15 @@ type app struct {
 	folders       []Folder
 	folder        string
 
-	messages []Message
-	selected int
-	list     ui.ListState
+	messages    []Message
+	selected    int
+	selectedIDs ui.Selection[string]
+	list        ui.ListState
 
-	search string
-	filter int
+	search     string
+	filter     int
+	lastSearch string
+	lastFilter int
 
 	sidebarWidth float32
 	listWidth    float32
@@ -44,15 +47,20 @@ type app struct {
 	accountMenu bool
 	themeMode   int
 
-	syncing     bool
-	status      string
-	err         string
-	secrets     map[string]string
-	oauthTokens map[string]*oauth.Tokens
-	loadingBody map[string]bool
-	bodyErr     map[string]string
-	readCursor  string
-	readDone    bool
+	syncing            bool
+	status             string
+	err                string
+	secrets            map[string]string
+	oauthTokens        map[string]*oauth.Tokens
+	loadingBody        map[string]bool
+	loadingAttachments map[string]bool
+	bodyErr            map[string]string
+	readCursor         string
+	readDone           bool
+	richBody           bool
+	remoteImages       map[string]bool
+	remoteHTML         map[string]string
+	loadingRemote      map[string]bool
 
 	store            *store.Store
 	cacheDir         string
@@ -73,23 +81,29 @@ type app struct {
 
 func newApp() *app {
 	a := &app{
-		accounts:      nil,
-		activeAccount: "",
-		folders:       defaultFolders(),
-		folder:        "inbox",
-		messages:      nil,
-		selected:      -1,
-		sidebarWidth:  248,
-		listWidth:     380,
-		showSidebar:   true,
-		themeMode:     1,
-		status:        "未连接",
-		secrets:       map[string]string{},
-		oauthTokens:   map[string]*oauth.Tokens{},
-		loadingBody:   map[string]bool{},
-		bodyErr:       map[string]string{},
+		accounts:           nil,
+		activeAccount:      "",
+		folders:            defaultFolders(),
+		folder:             "inbox",
+		messages:           nil,
+		selected:           -1,
+		sidebarWidth:       210,
+		listWidth:          330,
+		showSidebar:        true,
+		themeMode:          1,
+		status:             "未连接",
+		secrets:            map[string]string{},
+		oauthTokens:        map[string]*oauth.Tokens{},
+		loadingBody:        map[string]bool{},
+		loadingAttachments: map[string]bool{},
+		bodyErr:            map[string]string{},
+		richBody:           true,
+		remoteImages:       map[string]bool{},
+		remoteHTML:         map[string]string{},
+		loadingRemote:      map[string]bool{},
 	}
 	a.list.Selected = &a.selected
+	a.list.Selection = &a.selectedIDs
 	if os.Getenv("AE_DEMO") != "" {
 		a.accounts = demoAccounts()
 		a.activeAccount = "demo"
@@ -255,7 +269,10 @@ func (a *app) sidebarView(c *ui.Context) {
 			}
 			ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Grow(1)
 			if ui.Button(c, "").Label("同步").Tooltip("同步邮件").Children(func() {
-				ui.Icon(c, icon("refresh-cw")).FontSize(15)
+				spin := ui.Icon(c, icon("refresh-cw")).FontSize(15)
+				if a.syncing {
+					spin.Rotate(spin.Loop("sync-spin", time.Second, ui.Linear) * 360)
+				}
 			}).Clicked() {
 				a.sync()
 			}
@@ -320,6 +337,7 @@ func (a *app) switchAccount(id string) {
 	a.activeAccount = id
 	a.folder = "inbox"
 	a.selected = 0
+	a.selectedIDs.Clear()
 	a.err = ""
 	a.saveState()
 	if id == "demo" {
@@ -543,6 +561,7 @@ func (a *app) sync() {
 }
 
 func (a *app) onFolderChanged() {
+	a.selectedIDs.Clear()
 	acc := a.activeAccountValue()
 	if acc == nil {
 		return
@@ -912,8 +931,10 @@ func (a *app) fetchBody(acc *Account, secret, accountID, folder string, uid uint
 			out := fromMailMessage(accountID, full)
 			a.win.Update(func() {
 				delete(a.loadingBody, key)
+				delete(a.loadingAttachments, key)
 				delete(a.bodyErr, key)
 				a.applyBody(accountID, folder, uid, out.Body, out.HTML)
+				a.applyAttachments(accountID, folder, uid, out.Attachments)
 			})
 			a.cacheBody(accountID, folder, uid, out.Body, out.HTML)
 			return
@@ -921,8 +942,59 @@ func (a *app) fetchBody(acc *Account, secret, accountID, folder string, uid uint
 	}
 	a.win.Update(func() {
 		delete(a.loadingBody, key)
+		delete(a.loadingAttachments, key)
 		a.bodyErr[key] = connectionError(err)
 	})
+}
+
+// ensureAttachments fetches the full message once when a cached body has no
+// attachment bytes yet. It is safe to call from the view: the guard keeps a
+// selection from starting the same fetch every frame.
+func (a *app) ensureAttachments(msg *Message) {
+	if msg == nil || msg.AccountID == "demo" || len(msg.Attachments) > 0 || isDraftMessage(*msg) {
+		return
+	}
+	key := msg.ID
+	if key == "" {
+		key = fmt.Sprintf("%s:%d", msg.AccountID, msg.UID)
+	}
+	if a.loadingAttachments[key] || a.loadingBody[key] || a.bodyErr[key] != "" {
+		return
+	}
+	acc := a.accountByID(msg.AccountID)
+	if acc == nil {
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.bodyErr[key] = "附件还没有缓存到本机，重新登录账户后可以下载"
+		return
+	}
+	a.loadingAttachments[key] = true
+	folder := a.folderFor(msg)
+	go a.fetchBody(acc, secret, acc.ID, folder, msg.UID, key)
+}
+
+// applyAttachments writes fetched attachment bytes into every list that shows
+// the message. The store keeps body text only, so attachment bytes are fetched
+// on demand and live in memory for the session.
+func (a *app) applyAttachments(accountID, folder string, uid uint32, attachments []Attachment) {
+	apply := func(list []Message) {
+		for i := range list {
+			if list[i].AccountID == accountID && list[i].UID == uid {
+				if folder != "" && list[i].Folder != "" && list[i].Folder != folder {
+					continue
+				}
+				list[i].Attachments = attachments
+				if len(attachments) > 0 {
+					list[i].HasFiles = true
+				}
+			}
+		}
+	}
+	apply(a.messages)
+	apply(a.searchHits)
+	a.win.Invalidate()
 }
 
 func (a *app) cacheBody(accountID, folder string, uid uint32, text, html string) {

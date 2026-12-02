@@ -1,7 +1,7 @@
 {
   "name": "AE Mail",
   "identifier": "com.aemail.desktop",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "publisher": "AE Mail",
   "copyright": "© 2026 AE Mail",
   "out": "build",
@@ -19,4 +19,3 @@
     "minSdk": 26
   }
 }
-

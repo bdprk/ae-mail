@@ -261,14 +261,20 @@ func parseMessage(raw []byte, base MessageSummary, bs imap.BodyStructure) (*Mess
 
 		contentType := "text/plain"
 		filename := ""
+		contentID := ""
 		attachment := false
+		inline := false
 		switch header := part.Header.(type) {
 		case *messageMail.InlineHeader:
+			inline = true
+			contentID = strings.Trim(strings.TrimSpace(header.Get("Content-ID")), "<>")
 			if mediaType, _, err := header.ContentType(); err == nil && mediaType != "" {
 				contentType = mediaType
 			}
 		case *messageMail.AttachmentHeader:
 			attachment = true
+			contentID = strings.Trim(strings.TrimSpace(header.Get("Content-ID")), "<>")
+			inline = contentID != "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(header.Get("Content-Disposition"))), "inline")
 			if name, err := header.Filename(); err == nil {
 				filename = strings.TrimSpace(name)
 			}
@@ -320,12 +326,18 @@ func parseMessage(raw []byte, base MessageSummary, bs imap.BodyStructure) (*Mess
 		totalAttachmentBytes += len(body)
 
 		if filename == "" {
-			filename = fmt.Sprintf("attachment-%d", len(msg.Attachments)+1)
+			if inline && contentID != "" {
+				filename = contentID
+			} else {
+				filename = fmt.Sprintf("attachment-%d", len(msg.Attachments)+1)
+			}
 		}
 		msg.Attachments = append(msg.Attachments, Attachment{
 			Part:        partPath,
 			Filename:    filename,
 			ContentType: contentType,
+			ContentID:   contentID,
+			Inline:      inline,
 			Size:        len(body),
 			Data:        body,
 		})

@@ -118,6 +118,8 @@ type Attachment struct {
 	Part        string
 	Filename    string
 	ContentType string
+	ContentID   string
+	Inline      bool
 	Size        int
 	Data        []byte
 }

@@ -16,12 +16,17 @@ the user's mail provider.
   autoconfig, the Thunderbird ISPDB, Microsoft Autodiscover, DNS SRV records,
   and common host-name probing.
 - IMAP folders, message list, native reading, local search, and lazy body
-  loading.
+  loading. HTML mail is rendered as native rich text with headings, lists,
+  links, and inline images; remote images load only after an explicit click.
+- Received attachments can be opened in the default app or saved to disk;
+  inline images are shown in place.
 - A local SQLite cache with FTS5 search, so folders and recent mail open
   offline; unread counts and flags survive restarts.
 - Drafts saved locally, a persistent outbox with retry/backoff, and undo for
   moving messages.
 - Compose, reply, reply-all, forward, attachments, and SMTP delivery.
+- Multi-select in the message list with bulk read/unread, star, archive,
+  delete, and move actions. Link context menus copy the link target.
 - QQ Mail, Foxmail, 163, 126, and yeah.net support through provider
   authorization codes (the value users normally call the "client password").
 - Native light, dark, and follow-system themes, Chinese UI, and a custom-drawn
@@ -99,10 +104,9 @@ in the repository for a future opt-in, but no OAuth button is shown in the UI.
 
 ## Known limits
 
-- Received attachments are listed but cannot be downloaded or opened yet.
-  Forwarding does not carry the original attachments automatically.
-- HTML mail is shown as plain text; there is no WebView2 or remote-content
-  rendering.
+- Forwarding does not carry the original attachments automatically yet.
+- Remote images are fetched only after the user chooses "显示图片"; there is
+  still no WebView2 and no script execution.
 - Search covers the local cache (FTS5), not the full server mailbox.
 - Conversation threading and server-side filters are not implemented.
 - Gmail OAuth needs client IDs plus Google verification for public use; Gmail
@@ -123,8 +127,8 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.4 is a working native client: one-step account sign-in, automatic
-server discovery, IMAP sync, local cache and search, reading, drafting, outbox
+AE Mail 1.0.5 is a working native client: one-step account sign-in, automatic
+server discovery, IMAP sync, local cache and search, rich native reading, drafting, outbox
 delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
 installer, and signed in-app updates from GitHub Releases are in place. Downloads
 and the update feed live at https://github.com/bdprk/ae-mail.
@@ -132,6 +136,6 @@ and the update feed live at https://github.com/bdprk/ae-mail.
 The installer is not signed with a publicly trusted code-signing certificate
 yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on
 the release page. Updates themselves are Ed25519-signed and rejected if
-tampered with. Received-attachment download, full HTML rendering, and an OAuth
-sign-in option remain open.
+tampered with. Remaining open work: forwarding original attachments, Google
+OAuth sign-in, and a final visual pass on the rich mail reader.
 

@@ -122,6 +122,35 @@ func fromMailMessage(accountID string, m *mail.Message) Message {
 		out.Body = htmlToText(m.HTML)
 	}
 	out.HTML = m.HTML
+	out.Attachments = make([]Attachment, 0, len(m.Attachments))
+	for _, att := range m.Attachments {
+		out.Attachments = append(out.Attachments, Attachment{
+			Filename:    att.Filename,
+			ContentType: att.ContentType,
+			ContentID:   att.ContentID,
+			Inline:      att.Inline,
+			Size:        att.Size,
+			Data:        att.Data,
+		})
+	}
+	return out
+}
+
+func toMailAttachments(atts []Attachment) []mail.Attachment {
+	out := make([]mail.Attachment, 0, len(atts))
+	for _, att := range atts {
+		if len(att.Data) == 0 {
+			continue
+		}
+		out = append(out, mail.Attachment{
+			Filename:    att.Filename,
+			ContentType: att.ContentType,
+			ContentID:   att.ContentID,
+			Inline:      att.Inline,
+			Size:        att.Size,
+			Data:        att.Data,
+		})
+	}
 	return out
 }
 

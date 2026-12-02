@@ -10,7 +10,7 @@
 
 - `name`：AE Mail
 - `identifier`：com.aemail.desktop
-- `version`：每次发布递增（当前 1.0.4）
+- `version`：每次发布递增（当前 1.0.5）
 - `publisher` / `copyright`：安装包在“设置 > 应用”里显示的发布者与版权
 - `icon`：默认读取 `resources/icon.png`（1024×1024）
 - `updates`：GitHub Releases 更新源、Ed25519 公钥、`CHANGELOG.md`
@@ -29,7 +29,7 @@ go tool mygo build -upload
 `-upload` 会创建 `v<version>` 草稿发布，上传安装包、完整更新包、增量包、`update-windows-amd64.json` 与 `SHA256SUMS`。检查后发布：
 
 ```powershell
-gh release edit v1.0.4 --repo bdprk/ae-mail --draft=false
+gh release edit v1.0.5 --repo bdprk/ae-mail --draft=false
 ```
 
 产物：
@@ -40,7 +40,7 @@ gh release edit v1.0.4 --repo bdprk/ae-mail --draft=false
 - `build\windows-amd64\ae-mail-<old>-to-<new>-windows-amd64.delta`（增量包）
 - `build\windows-amd64\update-windows-amd64.json`（签名清单）
 
-当前 1.0.4 构建：
+当前 1.0.5 构建：
 
 - 安装包：6,216,356 字节
 - SHA-256：`D225F31BE71A9589E05A5996CEB95E5438BEC5DBAD07A5D4E622125A09690FBB`
