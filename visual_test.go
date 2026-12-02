@@ -78,6 +78,21 @@ func TestScreenshots(t *testing.T) {
 	tt = ui.NewTester(a.view, 900, 600)
 	saveTester(t, tt, dir+"/reader-narrow.png")
 
+	a.messages = []Message{{
+		ID: "remote", AccountID: "demo", Folder: "inbox", UID: 24,
+		FromName: "GitHub", FromEmail: "noreply@github.com",
+		Subject: "trevv731-hue invited you to trevv731-hue/ae-mail",
+		HTML: `<div>Note: This invitation was intended for <b>admin@bdprk.com</b>. If you were not expecting this invitation, you can ignore this email.</div>
+<img alt="GitHub home" src="https://example.com/logo.png" width="40" height="38" style="outline: none; width: auto; max-width: 100%">
+<p>If you were not expecting this invitation, you can ignore this email.</p>
+<p>Getting a 404 error? Make sure you're signed in.</p>`,
+		Date: time.Now().Add(-3 * time.Hour),
+	}}
+	a.selected = 0
+	a.richBody = true
+	tt = ui.NewTester(a.view, 900, 600)
+	saveTester(t, tt, dir+"/remote-image.png")
+
 	a.accounts = nil
 	a.activeAccount = ""
 	a.setup = newSetupState()

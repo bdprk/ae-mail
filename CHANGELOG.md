@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.10
+
+- Fixed a remote-image bug where blocking an `<img>` with a remote URL left its
+  `width`, `height`, and `style` attributes in the HTML, so they appeared as
+  literal text in the reader. Blocking now removes the whole tag.
+- The remote-image banner is laid out above the body instead of overlapping
+  the first paragraph, and the body editor grows below it.
+- Added regression tests for leaked image attributes and a screenshot fixture
+  for a blocked remote image.
+
 ## 1.0.9
 
 - Reader header redesign: the subject gets the full width, sender and date sit

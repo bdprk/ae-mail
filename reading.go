@@ -354,7 +354,7 @@ func (a *app) richBodyView(c *ui.Context, msg *Message) {
 				}
 				m.EditItems()
 			},
-		}).Fill()
+		}).Grow(1)
 	})
 }
 
@@ -488,7 +488,7 @@ func (a *app) loadRemoteImages(msg *Message) {
 	}()
 }
 
-var remoteImgRE = regexp.MustCompile(`(?is)<img[^>]+src\s*=\s*["'](https?://[^"']+)["']`)
+var remoteImgRE = regexp.MustCompile(`(?is)<img\b[^>]*\bsrc\s*=\s*["'](https?://[^"']+)["'][^>]*>`)
 
 func hasRemoteImages(html string) bool { return remoteImgRE.MatchString(html) }
 

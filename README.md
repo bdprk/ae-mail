@@ -137,7 +137,7 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.9 is a working native client: one-step account sign-in, automatic
+AE Mail 1.0.10 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, conversation view, quick
 reply, a full-width reader header, rich native reading, drafting, outbox
 delivery, SMTP sending, attachments when composing, unified inbox, the NSIS

@@ -97,6 +97,20 @@ func TestLinkAtCaret(t *testing.T) {
 	}
 }
 
+func TestRemoteImageAttributesDoNotBecomeText(t *testing.T) {
+	html := `<p>before</p><img alt="GitHub" src="https://example.com/logo.png" width="40" height="38" style="outline: none; width: auto; max-width: 100%"><p>after</p>`
+	text := richtext.ParseHTML(sanitizeEmailHTML(removeRemoteImages(html)))
+	plain := text.PlainText()
+	for _, leaked := range []string{"width=", "height=", "style=", "max-width"} {
+		if strings.Contains(plain, leaked) {
+			t.Fatalf("image attribute leaked into text: %q", plain)
+		}
+	}
+	if !strings.Contains(plain, "before") || !strings.Contains(plain, "after") {
+		t.Fatalf("body text lost: %q", plain)
+	}
+}
+
 func TestWriteAttachmentTemp(t *testing.T) {
 	path, err := writeAttachmentTemp(Attachment{Filename: `..\..\note.txt`, Data: []byte("hello")})
 	if err != nil {
@@ -116,13 +130,16 @@ func TestWriteAttachmentTemp(t *testing.T) {
 }
 
 func TestRemoteImageFilter(t *testing.T) {
-	html := `<p><img src="https://example.com/a.png" alt="remote"><img src="cid:local" alt="local"></p>`
+	html := `<p><img src="https://example.com/a.png" alt="remote" width="40" height="38" style="width:auto"><img src="cid:local" alt="local"></p>`
 	if !hasRemoteImages(html) {
 		t.Fatal("hasRemoteImages = false")
 	}
 	out := removeRemoteImages(html)
 	if strings.Contains(out, "https://example.com") {
 		t.Fatalf("remote image kept: %s", out)
+	}
+	if strings.Contains(out, `width="40"`) || strings.Contains(out, "width:auto") {
+		t.Fatalf("image attributes leaked into text: %s", out)
 	}
 	if !strings.Contains(out, "cid:local") {
 		t.Fatalf("inline image removed: %s", out)
