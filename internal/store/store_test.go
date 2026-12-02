@@ -245,6 +245,26 @@ func TestDeleteAccountClearsOnlyThatMailbox(t *testing.T) {
 	if err := s.Enqueue(ctx, OutboxItem{ID: "o1", AccountID: "a@example.com", Payload: "{}", CreatedAt: base}); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
+	if err := s.SnoozeMessage(ctx, SnoozeItem{
+		AccountID: "a@example.com",
+		Folder:    "inbox",
+		UID:       1,
+		MessageID: "<a1@example.com>",
+		WakeAt:    base.Add(2 * time.Hour),
+		CreatedAt: base,
+	}); err != nil {
+		t.Fatalf("SnoozeMessage a: %v", err)
+	}
+	if err := s.SnoozeMessage(ctx, SnoozeItem{
+		AccountID: "b@example.com",
+		Folder:    "inbox",
+		UID:       2,
+		MessageID: "<b2@example.com>",
+		WakeAt:    base.Add(2 * time.Hour),
+		CreatedAt: base,
+	}); err != nil {
+		t.Fatalf("SnoozeMessage b: %v", err)
+	}
 	if err := s.DeleteAccount(ctx, "a@example.com"); err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
 	}
@@ -263,5 +283,102 @@ func TestDeleteAccountClearsOnlyThatMailbox(t *testing.T) {
 	outbox, _ := s.Outbox(ctx)
 	if len(outbox) != 0 {
 		t.Errorf("outbox for removed account = %d", len(outbox))
+	}
+	snoozedA, _ := s.ListSnoozed(ctx, "a@example.com")
+	if len(snoozedA) != 0 {
+		t.Errorf("snoozed for removed account = %d, want 0", len(snoozedA))
+	}
+	snoozedB, _ := s.ListSnoozed(ctx, "b@example.com")
+	if len(snoozedB) != 1 {
+		t.Errorf("snoozed for kept account = %d, want 1", len(snoozedB))
+	}
+}
+
+func TestStoreSnoozeCRUDAndDue(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	early := SnoozeItem{
+		AccountID: "a@example.com",
+		Folder:    "inbox",
+		UID:       101,
+		MessageID: "<m101@example.com>",
+		WakeAt:    base.Add(30 * time.Minute),
+		CreatedAt: base,
+	}
+	later := SnoozeItem{
+		AccountID: "a@example.com",
+		Folder:    "inbox",
+		UID:       102,
+		MessageID: "<m102@example.com>",
+		WakeAt:    base.Add(3 * time.Hour),
+		CreatedAt: base,
+	}
+	otherAcc := SnoozeItem{
+		AccountID: "b@example.com",
+		Folder:    "work",
+		UID:       201,
+		MessageID: "<m201@example.com>",
+		WakeAt:    base.Add(time.Hour),
+		CreatedAt: base,
+	}
+	for _, item := range []SnoozeItem{later, otherAcc, early} {
+		if err := s.SnoozeMessage(ctx, item); err != nil {
+			t.Fatalf("SnoozeMessage(%d): %v", item.UID, err)
+		}
+	}
+
+	// Re-snoozing the same (account, folder, uid) updates wake_at without duplicating rows.
+	updatedEarly := early
+	updatedEarly.WakeAt = base.Add(45 * time.Minute)
+	if err := s.SnoozeMessage(ctx, updatedEarly); err != nil {
+		t.Fatalf("SnoozeMessage upsert: %v", err)
+	}
+
+	all, err := s.ListSnoozed(ctx, "")
+	if err != nil {
+		t.Fatalf("ListSnoozed all: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("ListSnoozed all = %d rows, want 3", len(all))
+	}
+	if all[0].UID != 101 || all[1].UID != 201 || all[2].UID != 102 {
+		t.Fatalf("ListSnoozed ordering = %+v", all)
+	}
+	if !all[0].WakeAt.Equal(updatedEarly.WakeAt) {
+		t.Fatalf("upserted WakeAt = %v, want %v", all[0].WakeAt, updatedEarly.WakeAt)
+	}
+
+	acctA, err := s.ListSnoozed(ctx, "a@example.com")
+	if err != nil || len(acctA) != 2 {
+		t.Fatalf("ListSnoozed account = %+v, err=%v", acctA, err)
+	}
+
+	// Before any item is due.
+	due, err := s.DueSnoozed(ctx, base.Add(44*time.Minute))
+	if err != nil || len(due) != 0 {
+		t.Fatalf("DueSnoozed before wake = %+v, err=%v", due, err)
+	}
+
+	// Exactly at first wake_at (45m) and past second (1h).
+	due, err = s.DueSnoozed(ctx, base.Add(time.Hour))
+	if err != nil || len(due) != 2 {
+		t.Fatalf("DueSnoozed at +1h = %+v, err=%v", due, err)
+	}
+	if due[0].UID != 101 || due[1].UID != 201 {
+		t.Fatalf("DueSnoozed items = %+v", due)
+	}
+
+	if err := s.UnsnoozeMessage(ctx, "a@example.com", "inbox", 101); err != nil {
+		t.Fatalf("UnsnoozeMessage: %v", err)
+	}
+	remaining, err := s.ListSnoozed(ctx, "a@example.com")
+	if err != nil || len(remaining) != 1 || remaining[0].UID != 102 {
+		t.Fatalf("remaining after unsnooze = %+v, err=%v", remaining, err)
+	}
+
+	if err := s.SnoozeMessage(ctx, SnoozeItem{Folder: "inbox", UID: 1}); err == nil {
+		t.Fatal("expected error for empty AccountID")
 	}
 }

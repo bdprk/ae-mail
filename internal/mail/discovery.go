@@ -11,6 +11,7 @@ import (
 	"net/http"
 	netmail "net/mail"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ var providerPresets = []providerPreset{
 		ID: "outlook", Name: "Outlook", Domains: []string{"outlook.com", "hotmail.com", "live.com", "msn.com"},
 		IMAP: Server{Host: "outlook.office365.com", Port: 993, TLS: TLSSSL},
 		SMTP: Server{Host: "smtp.office365.com", Port: 587, TLS: TLSStartTLS},
-		Note: "Outlook 推荐使用 Microsoft 账号登录；如果组织允许，也可以使用应用密码。",
+		Note: "Outlook 必须使用 Microsoft 账号登录；个人账号的普通密码和应用密码都已不可用。",
 	},
 	{
 		ID: "qq", Name: "QQ 邮箱", Domains: []string{"qq.com", "foxmail.com", "vip.qq.com"},
@@ -72,16 +73,127 @@ var providerPresets = []providerPreset{
 		Note: "iCloud 邮箱需要 Apple ID 应用专用密码。",
 	},
 	{
-		ID: "yahoo", Name: "Yahoo", Domains: []string{"yahoo.com", "yahoo.co.uk", "yahoo.co.jp", "ymail.com", "rocketmail.com"},
+		ID: "yahoo", Name: "Yahoo", Domains: []string{"yahoo.com", "yahoo.co.uk", "ymail.com", "rocketmail.com"},
 		IMAP: Server{Host: "imap.mail.yahoo.com", Port: 993, TLS: TLSSSL},
 		SMTP: Server{Host: "smtp.mail.yahoo.com", Port: 465, TLS: TLSSSL},
 		Note: "Yahoo 邮箱需要生成应用密码。",
+	},
+	{
+		// Yahoo! JAPAN is a separate service with its own hostnames; using
+		// imap.mail.yahoo.com for @yahoo.co.jp is a guaranteed failure.
+		ID: "yahoo-jp", Name: "Yahoo! JAPAN", Domains: []string{"yahoo.co.jp", "yahoo.ne.jp", "ymail.ne.jp"},
+		IMAP: Server{Host: "imap.mail.yahoo.co.jp", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.mail.yahoo.co.jp", Port: 465, TLS: TLSSSL},
+		Note: "Yahoo! JAPAN 邮箱需要在网页版允许 IMAP/POP/SMTP；开启两步验证后使用应用密码。",
 	},
 	{
 		ID: "fastmail", Name: "Fastmail", Domains: []string{"fastmail.com", "fastmail.fm", "fastmail.net"},
 		IMAP: Server{Host: "imap.fastmail.com", Port: 993, TLS: TLSSSL},
 		SMTP: Server{Host: "smtp.fastmail.com", Port: 465, TLS: TLSSSL},
 		Note: "Fastmail 需要应用密码。",
+	},
+	{
+		ID: "188", Name: "网易 188", Domains: []string{"188.com"},
+		IMAP: Server{Host: "imap.188.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.188.com", Port: 465, TLS: TLSSSL},
+		Note: "网易 VIP 邮箱需要使用客户端授权码；AE Mail 会在登录后自动发送 IMAP ID。",
+	},
+	{
+		// NetEase VIP mail uses the account domain in the server name:
+		// imap.vip.163.com, not imap.163.com. Treating it as ordinary 163 is a
+		// common reason Thunderbird-style setup fails.
+		ID: "163vip", Name: "网易 VIP 163", Domains: []string{"vip.163.com"},
+		IMAP: Server{Host: "imap.vip.163.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.vip.163.com", Port: 465, TLS: TLSSSL},
+		Note: "网易 VIP 邮箱需要使用客户端授权码；AE Mail 会在登录后自动发送 IMAP ID。",
+	},
+	{
+		ID: "126vip", Name: "网易 VIP 126", Domains: []string{"vip.126.com"},
+		IMAP: Server{Host: "imap.vip.126.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.vip.126.com", Port: 465, TLS: TLSSSL},
+		Note: "网易 VIP 邮箱需要使用客户端授权码；AE Mail 会在登录后自动发送 IMAP ID。",
+	},
+	{
+		ID: "aliyun", Name: "阿里邮箱", Domains: []string{"aliyun.com"},
+		IMAP: Server{Host: "imap.aliyun.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.aliyun.com", Port: 465, TLS: TLSSSL},
+		Note: "阿里邮箱默认禁止第三方客户端，需要先在网页版开启 IMAP/SMTP，并设置「第三方客户端安全密码」。",
+	},
+	{
+		// Alibaba Mail for custom domains; reached through MX records, not a
+		// public email domain.
+		ID: "aliyun-qiye", Name: "阿里企业邮箱", Domains: nil,
+		IMAP: Server{Host: "imap.qiye.aliyun.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.qiye.aliyun.com", Port: 465, TLS: TLSSSL},
+		Note: "阿里企业邮箱需要管理员开启第三方客户端权限和 IMAP/SMTP，并使用客户端安全密码。",
+	},
+	{
+		ID: "exmail", Name: "腾讯企业邮", Domains: []string{"exmail.qq.com"},
+		IMAP: Server{Host: "imap.exmail.qq.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.exmail.qq.com", Port: 465, TLS: TLSSSL},
+		Note: "腾讯企业邮需要管理员开启 IMAP/SMTP 服务，使用登录密码或客户端专用密码。",
+	},
+	{
+		ID: "139", Name: "139 邮箱", Domains: []string{"139.com", "10086.cn"},
+		IMAP: Server{Host: "imap.139.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.139.com", Port: 465, TLS: TLSSSL},
+		Note: "139 邮箱默认关闭 IMAP，需要先在网页版开启 IMAP/SMTP 服务，部分账号使用授权码。",
+	},
+	{
+		ID: "189", Name: "189 邮箱", Domains: []string{"189.cn"},
+		IMAP: Server{Host: "imap.189.cn", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.189.cn", Port: 465, TLS: TLSSSL},
+		Note: "189 邮箱需要先在网页版开启 IMAP/SMTP 服务。",
+	},
+	{
+		ID: "zoho", Name: "Zoho Mail", Domains: []string{"zoho.com", "zohomail.com"},
+		IMAP: Server{Host: "imap.zoho.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.zoho.com", Port: 465, TLS: TLSSSL},
+		Note: "Zoho Mail 需要开启 IMAP 并使用应用专用密码。",
+	},
+	{
+		ID: "zoho-cn", Name: "Zoho Mail 中国", Domains: []string{"zoho.com.cn"},
+		IMAP: Server{Host: "imap.zoho.com.cn", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.zoho.com.cn", Port: 465, TLS: TLSSSL},
+		Note: "Zoho Mail 中国区使用 zoho.com.cn 服务器，需要开启 IMAP 并使用应用专用密码。",
+	},
+	{
+		ID: "zoho-eu", Name: "Zoho Mail 欧洲", Domains: []string{"zoho.eu"},
+		IMAP: Server{Host: "imap.zoho.eu", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.zoho.eu", Port: 465, TLS: TLSSSL},
+		Note: "Zoho Mail 欧洲区使用 zoho.eu 服务器，需要开启 IMAP 并使用应用专用密码。",
+	},
+	{
+		// Paid Zoho organization accounts hosted on a custom domain use the
+		// "pro" hosts; personal/free accounts use imap.zoho.com.
+		ID: "zoho-org", Name: "Zoho Mail 企业", Domains: nil,
+		IMAP: Server{Host: "imappro.zoho.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtppro.zoho.com", Port: 465, TLS: TLSSSL},
+		Note: "Zoho 企业邮箱（自有域名）需要开启 IMAP，并使用应用专用密码。",
+	},
+	{
+		ID: "yandex", Name: "Yandex Mail", Domains: []string{"yandex.com", "yandex.ru", "ya.ru"},
+		IMAP: Server{Host: "imap.yandex.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.yandex.com", Port: 465, TLS: TLSSSL},
+		Note: "Yandex 邮箱需要在账号安全设置中创建应用密码。",
+	},
+	{
+		ID: "aol", Name: "AOL Mail", Domains: []string{"aol.com", "aim.com"},
+		IMAP: Server{Host: "imap.aol.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.aol.com", Port: 465, TLS: TLSSSL},
+		Note: "AOL 邮箱需要生成应用密码。",
+	},
+	{
+		ID: "gmx", Name: "GMX", Domains: []string{"gmx.com", "gmx.net", "gmx.de"},
+		IMAP: Server{Host: "imap.gmx.com", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.gmx.com", Port: 465, TLS: TLSSSL},
+		Note: "GMX 需要在账号设置中开启 IMAP/POP3 并使用应用密码。",
+	},
+	{
+		ID: "mailru", Name: "Mail.ru", Domains: []string{"mail.ru", "inbox.ru", "list.ru", "bk.ru"},
+		IMAP: Server{Host: "imap.mail.ru", Port: 993, TLS: TLSSSL},
+		SMTP: Server{Host: "smtp.mail.ru", Port: 465, TLS: TLSSSL},
+		Note: "Mail.ru 需要在账号安全设置中创建应用密码。",
 	},
 }
 
@@ -99,6 +211,12 @@ type Provider struct {
 func Providers() []Provider {
 	out := make([]Provider, 0, len(providerPresets))
 	for _, p := range providerPresets {
+		if len(p.Domains) == 0 {
+			// MX-only presets (for example Alibaba Mail for custom domains)
+			// have no public address suffix and do not belong in the wizard's
+			// provider list.
+			continue
+		}
 		out = append(out, Provider{
 			ID:      p.ID,
 			Name:    p.Name,
@@ -214,6 +332,9 @@ func Discover(ctx context.Context, email string) (*Discovered, error) {
 	}
 	if result == nil {
 		result, _ = discoverAutodiscover(ctx, domain, email)
+	}
+	if result == nil {
+		result, _ = discoverMX(ctx, domain, email)
 	}
 	if result == nil {
 		result, _ = discoverSRV(ctx, domain, email)
@@ -388,7 +509,11 @@ func discoverAutoconfig(ctx context.Context, domain, email string) (*discoveryRe
 	}
 	var lastErr error
 	for _, target := range targets {
-		acc, usernameTemplate, err := fetchAutoconfigURL(ctx, target.url, email)
+		// Autoconfig hosts are often dead or slow. Keep each probe short so a
+		// custom domain still reaches the MX and SRV steps.
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		acc, usernameTemplate, err := fetchAutoconfigURL(probeCtx, target.url, email)
+		cancel()
 		if err != nil {
 			lastErr = err
 			continue
@@ -753,6 +878,170 @@ func autodiscoverTLS(protocol autodiscoverProtocol, imapServer bool) TLSMode {
 		return TLSStartTLS
 	}
 	return TLSStartTLS
+}
+
+// ---------------------------------------------------------------------------
+// MX records: find the hosting provider for custom domains
+
+// discoverMX is Thunderbird's MX fallback: a company may not publish an
+// autoconfig file for its own domain, but its MX record names the hoster, and
+// the hoster's domain has a configuration. It also recognises the big mailbox
+// hosters directly, which is what makes a custom Gmail or Microsoft 365 domain
+// work without any autoconfig file at all.
+func discoverMX(ctx context.Context, domain, email string) (*discoveryResult, error) {
+	records, err := net.DefaultResolver.LookupMX(ctx, domain)
+	if err != nil || len(records) == 0 {
+		return nil, ErrNoConfiguration
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].Pref < records[j].Pref })
+
+	var hosts []string
+	for _, record := range records {
+		if len(hosts) >= 3 {
+			break
+		}
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(record.Host), "."))
+		if host != "" {
+			hosts = append(hosts, host)
+		}
+	}
+
+	for _, host := range hosts {
+		preset := presetForMXHost(host)
+		if preset == nil {
+			continue
+		}
+		result := resultFromPreset(preset, email)
+		result.source = "MX 记录推断"
+		result.note = fmt.Sprintf("根据 MX 记录 %s 判断邮箱由 %s 托管。%s", host, preset.Name, preset.Note)
+		return result, nil
+	}
+
+	// The hoster may publish autoconfig for its own domain rather than the
+	// customer's domain. Only the preferred MX host is probed: the others are
+	// usually backups and would multiply the request count.
+	if len(hosts) > 0 {
+		host := hosts[0]
+		for _, mxDomain := range mxDomains(host) {
+			if mxDomain == domain {
+				continue
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			acc, usernameTemplate, fetchErr := fetchAutoconfigURL(probeCtx,
+				fmt.Sprintf("https://autoconfig.%s/mail/config-v1.1.xml?emailaddress=%s", mxDomain, url.QueryEscape(email)), email)
+			if fetchErr == nil {
+				cancel()
+				return &discoveryResult{
+					account:          *acc,
+					source:           "MX 自动配置",
+					note:             fmt.Sprintf("服务器设置来自 MX 主机 %s 所属域名的自动配置。", host),
+					usernameTemplate: usernameTemplate,
+				}, nil
+			}
+			acc, usernameTemplate, fetchErr = fetchAutoconfigURL(probeCtx,
+				fmt.Sprintf("https://autoconfig.thunderbird.net/v1.1/%s", url.PathEscape(mxDomain)), email)
+			cancel()
+			if fetchErr == nil {
+				return &discoveryResult{
+					account:          *acc,
+					source:           "MX 配置库",
+					note:             fmt.Sprintf("服务器设置来自 MX 主机 %s 所属域名的 Thunderbird 配置库条目。", host),
+					usernameTemplate: usernameTemplate,
+				}, nil
+			}
+		}
+	}
+	return nil, ErrNoConfiguration
+}
+
+func presetByID(id string) *providerPreset {
+	for i := range providerPresets {
+		if providerPresets[i].ID == id {
+			return &providerPresets[i]
+		}
+	}
+	return nil
+}
+
+func presetForMXHost(host string) *providerPreset {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	matches := func(suffix string) bool {
+		return host == suffix || strings.HasSuffix(host, "."+suffix)
+	}
+	switch {
+	case matches("google.com"), matches("googlemail.com"):
+		return presetByID("gmail")
+	case matches("outlook.com"), matches("protection.outlook.com"):
+		return presetByID("outlook")
+	case matches("vip.163.com"):
+		return presetByID("163vip")
+	case matches("vip.126.com"):
+		return presetByID("126vip")
+	case strings.HasPrefix(host, "mxbiz") && matches("qq.com"):
+		return presetByID("exmail")
+	case matches("aliyun.com"), matches("mxhichina.com"):
+		return presetByID("aliyun-qiye")
+	case matches("zoho.com"):
+		return presetByID("zoho-org")
+	case matches("yandex.net"), matches("yandex.ru"):
+		return presetByID("yandex")
+	case matches("mail.ru"):
+		return presetByID("mailru")
+	case matches("gmx.net"):
+		return presetByID("gmx")
+	case matches("aol.com"):
+		return presetByID("aol")
+	}
+	return nil
+}
+
+// mxDomains returns the full domain below the first label and the registrable
+// domain of an MX host, as specified by the mail autoconfig draft:
+// mx.premium.europe.example.com -> premium.europe.example.com and example.com.
+func mxDomains(host string) []string {
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), ".")
+	parts := strings.Split(host, ".")
+	var out []string
+	if len(parts) > 2 {
+		out = append(out, strings.Join(parts[1:], "."))
+	}
+	if base := registrableDomain(parts); base != "" && base != host {
+		duplicate := false
+		for _, existing := range out {
+			if existing == base {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			out = append(out, base)
+		}
+	}
+	return out
+}
+
+// publicSuffixes covers the common multi-label suffixes so the registrable
+// domain is right for domains such as example.co.uk and example.com.cn.
+var publicSuffixes = map[string]bool{
+	"co.uk": true, "org.uk": true, "me.uk": true, "ltd.uk": true, "plc.uk": true,
+	"com.cn": true, "net.cn": true, "org.cn": true, "gov.cn": true, "edu.cn": true,
+	"com.au": true, "net.au": true, "org.au": true,
+	"co.jp": true, "ne.jp": true, "or.jp": true,
+	"co.kr": true, "or.kr": true,
+	"com.br": true, "com.mx": true, "com.ar": true, "com.tr": true,
+	"co.nz": true, "co.za": true, "co.in": true, "co.il": true,
+	"com.sg": true, "com.hk": true, "com.tw": true,
+}
+
+func registrableDomain(parts []string) string {
+	if len(parts) < 2 {
+		return strings.Join(parts, ".")
+	}
+	lastTwo := strings.Join(parts[len(parts)-2:], ".")
+	if publicSuffixes[lastTwo] && len(parts) >= 3 {
+		return strings.Join(parts[len(parts)-3:], ".")
+	}
+	return lastTwo
 }
 
 // ---------------------------------------------------------------------------

@@ -54,6 +54,11 @@ type app struct {
 	syncing            bool
 	status             string
 	err                string
+	authHint           *mail.AuthHint
+	authHintAccount    string
+	oauthGoogleID      string
+	oauthGoogleSecret  string
+	oauthMicrosoftID   string
 	secrets            map[string]string
 	oauthTokens        map[string]*oauth.Tokens
 	loadingBody        map[string]bool
@@ -67,28 +72,42 @@ type app struct {
 	loadingRemote      map[string]bool
 	remoteFailed       map[string]bool
 	autoLoadImages     bool
+	trustedSenders     map[string]bool
 	quickReply         string
 	quickReplyFor      string
 	quickReplyBusy     bool
 	quickReplyErr      string
 
-	store            *store.Store
-	cacheDir         string
-	cacheErr         string
-	searchHits       []Message
-	searchScope      string
-	searching        bool
-	undo             *undoAction
-	showUndo         bool
-	sendUndo         *sendUndo
-	showSendUndo     bool
-	outboxCount      int
-	retryingOutbox   bool
-	autoSyncOn       bool
-	updateStatus     string
-	updateChecking   bool
-	pendingUpdate    *mygo.Update
-	installingUpdate bool
+	store               *store.Store
+	cacheDir            string
+	cacheErr            string
+	searchHits          []Message
+	searchHitsSeed      string
+	searchScope         string
+	searching           bool
+	remoteSearchHits    []Message
+	remoteSearchScope   string
+	remoteSearchOffset  int
+	remoteSearchHasMore bool
+	remoteSearching     bool
+	remoteSearchErr     string
+	threadExpanded      map[string]bool
+	snoozedIDs          map[string]time.Time
+	showSnoozed         bool
+	snoozeTickerOn      bool
+	newTrustedSender    string
+	sigSavedAccount     string
+	undo                *undoAction
+	showUndo            bool
+	sendUndo            *sendUndo
+	showSendUndo        bool
+	outboxCount         int
+	retryingOutbox      bool
+	autoSyncOn          bool
+	updateStatus        string
+	updateChecking      bool
+	pendingUpdate       *mygo.Update
+	installingUpdate    bool
 }
 
 func newApp() *app {
@@ -116,6 +135,9 @@ func newApp() *app {
 		loadingRemote:      map[string]bool{},
 		remoteFailed:       map[string]bool{},
 		autoLoadImages:     true,
+		trustedSenders:     map[string]bool{},
+		threadExpanded:     map[string]bool{},
+		snoozedIDs:         map[string]time.Time{},
 	}
 	a.list.Selected = &a.selected
 	a.list.Selection = &a.selectedIDs
@@ -163,7 +185,6 @@ func (a *app) view(c *ui.Context) {
 }
 
 func (a *app) mainView(c *ui.Context) {
-	t := c.Theme()
 	if a.win != nil {
 		a.handleShortcuts(c)
 	}
@@ -179,17 +200,46 @@ func (a *app) mainView(c *ui.Context) {
 				a.windowControlStrip(c, a.chrome)
 			}
 			if a.err != "" {
-				ui.Row(c).Padding(14, 8).Gap(10).AlignItems(ui.Center).Background(ui.RGBA(214, 69, 69, 0.10)).Children(func() {
-					ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
-					ui.Text(c, a.err).FontSize(12).TextColor(t.Danger).Grow(1).Wrap()
-					if ui.Button(c, "知道了").FontSize(11.5).Clicked() {
-						a.err = ""
-					}
-				})
+				a.errorBanner(c)
 			}
 			ui.Split(c, &a.listWidth, func() { a.messageListView(c) }, func() { a.readingView(c) }).Fill()
 		})
 	}).Fill()
+}
+
+func (a *app) errorBanner(c *ui.Context) {
+	t := c.Theme()
+	hint := a.authHint
+	if hint != nil && !strings.Contains(a.err, hint.Summary) {
+		// Another message replaced the failure the hint was written for.
+		hint = nil
+	}
+	ui.Column(c).Padding(14, 8).Gap(4).Background(ui.RGBA(214, 69, 69, 0.10)).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
+			ui.Text(c, a.err).FontSize(12).TextColor(t.Danger).Grow(1).Wrap()
+			if hint != nil && hint.Link != "" {
+				if ui.Button(c, hint.LinkLabel).FontSize(11.5).Clicked() {
+					_ = mygo.Shell.OpenExternal(hint.Link)
+				}
+			}
+			if hint != nil && a.authHintAccount != "" {
+				if ui.Button(c, "重新登录").FontSize(11.5).Clicked() {
+					a.beginReauth(a.authHintAccount)
+				}
+			}
+			if ui.Button(c, "知道了").FontSize(11.5).Clicked() {
+				a.err = ""
+				a.authHint = nil
+				a.authHintAccount = ""
+			}
+		})
+		if hint != nil {
+			for i, step := range hint.Steps {
+				ui.Text(c, fmt.Sprintf("%d. %s", i+1, step)).FontSize(11).TextColor(t.Danger).Padding(23, 0, 0, 0).Wrap()
+			}
+		}
+	})
 }
 
 func (a *app) handleShortcuts(c *ui.Context) {
@@ -238,13 +288,13 @@ func (a *app) handleShortcuts(c *ui.Context) {
 			a.moveMessage(msg, "trash")
 		}
 	}
-	if c.Shortcut(0, ui.KeySlash) {
+	if c.Shortcut(0, ui.KeySlash) || c.Shortcut(ui.Cmd, ui.KeyF) {
 		a.focusSearch = true
 		a.refresh()
 	}
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyU) {
+	if c.Shortcut(0, ui.KeyU) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyU) {
 		if msg := a.selectedMessage(); msg != nil {
-			a.toggleStarByID(msg.ID)
+			a.setSeenByID(msg, msg.Unread)
 		}
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyA) {
@@ -258,12 +308,18 @@ func (a *app) handleShortcuts(c *ui.Context) {
 		}
 	}
 	if strings.TrimSpace(a.search) != "" && c.Shortcut(0, ui.KeyEscape) {
-		a.search = ""
-		a.searchScope = ""
-		a.searchHits = nil
-		a.searching = false
-		a.selected = 0
+		a.clearSearch()
 	}
+}
+
+func (a *app) clearSearch() {
+	a.search = ""
+	a.searchScope = ""
+	a.searchHits = nil
+	a.searchHitsSeed = ""
+	a.searching = false
+	a.selected = 0
+	a.selectedIDs.Clear()
 }
 
 func (a *app) sidebarView(c *ui.Context) {
@@ -423,57 +479,67 @@ func (a *app) switchAccount(id string) {
 func (a *app) visibleMessages() []Message {
 	folder := a.folder
 	demo := a.activeAccountValue() != nil && a.activeAccountValue().ID == "demo"
-	q := strings.ToLower(strings.TrimSpace(a.search))
-	source := a.messages
-	if q != "" && a.isSearching() {
-		// Search runs in SQLite over every cached folder of every account.
-		source = a.searchHits
+	rawQuery := strings.TrimSpace(a.search)
+	parsed := parseSearchQuery(rawQuery)
+	source, usingSearchHits := a.searchSource(rawQuery, parsed)
+	ftsSeed := ""
+	if usingSearchHits {
+		ftsSeed = a.searchHitsSeed
 	}
+
 	var out []Message
 	for _, m := range source {
-		if q == "" || !a.isSearching() {
-			if demo {
-				switch folder {
-				case "starred":
-					if !m.Starred {
-						continue
-					}
-				case "drafts":
-					if m.Folder != "drafts" {
-						continue
-					}
-				case "inbox":
-					if m.Folder == "drafts" {
-						continue
-					}
-				default:
-					continue
-				}
-			}
+		if !usingSearchHits && demo && !matchesDemoFolder(m, folder) {
+			continue
 		}
-		switch a.filter {
-		case 1:
-			if !m.Unread {
-				continue
-			}
-		case 2:
-			if !m.Starred {
-				continue
-			}
-		case 3:
-			if !m.HasFiles {
-				continue
-			}
+		if !matchesFilterChip(m, a.filter) {
+			continue
 		}
-		if q != "" && !a.isSearching() {
-			hay := strings.ToLower(m.FromName + " " + m.FromEmail + " " + m.Subject + " " + m.Preview + " " + m.Body)
-			if !strings.Contains(hay, q) {
-				continue
-			}
+		if rawQuery != "" && !matchesSearchQueryWithFTS(m, parsed, ftsSeed) {
+			continue
 		}
 		out = append(out, m)
 	}
 	return out
+}
+
+func (a *app) searchSource(rawQuery string, parsed searchQuery) ([]Message, bool) {
+	if rawQuery != "" && a.isSearching() {
+		// Search runs in SQLite over every cached folder of every account.
+		// Queries without any FTS5-indexable terms (e.g. "is:unread
+		// has:attachment") cannot be matched directly by FTS5, so fall back to
+		// filtering the active list when searchHits is empty.
+		if len(a.searchHits) > 0 || parsed.ftsSeedTerm() != "" {
+			return a.searchHits, true
+		}
+	}
+	return a.messages, false
+}
+
+func matchesDemoFolder(m Message, folder string) bool {
+	switch folder {
+	case "starred":
+		return m.Starred
+	case "drafts":
+		return m.Folder == "drafts"
+	case "inbox":
+		return m.Folder != "drafts"
+	default:
+		return false
+	}
+}
+
+func matchesFilterChip(m Message, filter int) bool {
+	switch filter {
+	case 1:
+		return m.Unread
+	case 2:
+		return m.Starred
+	case 3:
+		return m.HasFiles
+	default:
+		return true
+	}
 }
 
 func (a *app) selectedMessage() *Message {
@@ -559,8 +625,7 @@ func (a *app) sync() {
 	}
 	secret := a.secretForAccount(acc)
 	if secret == "" {
-		a.status = "需要重新登录"
-		a.err = "账户凭据已失效，请重新添加账户。"
+		a.setReauthNeeded(*acc)
 		return
 	}
 	a.syncing = true
@@ -575,7 +640,7 @@ func (a *app) sync() {
 			a.win.Update(func() {
 				a.syncing = false
 				a.status = "同步失败"
-				a.err = connectionError(err)
+				a.setSyncError(*acc, err)
 			})
 			return
 		}
@@ -585,7 +650,7 @@ func (a *app) sync() {
 			a.win.Update(func() {
 				a.syncing = false
 				a.status = "同步失败"
-				a.err = connectionError(err)
+				a.setSyncError(*acc, err)
 			})
 			return
 		}
@@ -601,7 +666,7 @@ func (a *app) sync() {
 			a.win.Update(func() {
 				a.syncing = false
 				a.status = "同步失败"
-				a.err = connectionError(err)
+				a.setSyncError(*acc, err)
 			})
 			return
 		}
@@ -692,10 +757,7 @@ func (a *app) loadFolder(folderID string) {
 	}
 	secret := a.secretForAccount(acc)
 	if secret == "" {
-		a.win.Update(func() {
-			a.status = "需要重新登录"
-			a.err = "账户凭据已失效，请重新添加账户。"
-		})
+		a.win.Update(func() { a.setReauthNeeded(*acc) })
 		return
 	}
 	a.win.Update(func() {
@@ -710,7 +772,7 @@ func (a *app) loadFolder(folderID string) {
 		a.win.Update(func() {
 			a.syncing = false
 			a.status = "加载失败"
-			a.err = connectionError(err)
+			a.setSyncError(*acc, err)
 		})
 		return
 	}
@@ -721,7 +783,7 @@ func (a *app) loadFolder(folderID string) {
 		a.win.Update(func() {
 			a.syncing = false
 			a.status = "加载失败"
-			a.err = connectionError(err)
+			a.setSyncError(*acc, err)
 		})
 		return
 	}
@@ -763,6 +825,8 @@ func (a *app) syncUnified() {
 			}
 		})
 	}()
+	var firstErr error
+	var failedAccount Account
 	for i := range a.accounts {
 		acc := a.accounts[i]
 		if acc.ID == "demo" {
@@ -770,12 +834,20 @@ func (a *app) syncUnified() {
 		}
 		secret := a.secretForAccount(&acc)
 		if secret == "" {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%w: stored credential is empty", mail.ErrAuth)
+				failedAccount = acc
+			}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		client, err := mail.Connect(ctx, toMailAccount(acc), secret)
 		if err != nil {
 			cancel()
+			if firstErr == nil {
+				firstErr = err
+				failedAccount = acc
+			}
 			continue
 		}
 		remote := "INBOX"
@@ -796,9 +868,15 @@ func (a *app) syncUnified() {
 		}
 		if summaries, serr := client.SyncFolder(ctx, remote, 80); serr == nil {
 			a.cacheSummaries(acc.ID, "inbox", summaries)
+		} else if firstErr == nil {
+			firstErr = serr
+			failedAccount = acc
 		}
 		client.Close()
 		cancel()
+	}
+	if firstErr != nil {
+		a.win.Update(func() { a.setSyncError(failedAccount, firstErr) })
 	}
 }
 
@@ -875,7 +953,7 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 		}
 		a.win.Update(func() {
 			if err != nil {
-				a.err = connectionError(err)
+				a.setSyncError(*acc, err)
 				a.status = "移动失败"
 				return
 			}
@@ -1074,7 +1152,7 @@ func (a *app) applyAttachments(accountID, folder string, uid uint32, attachments
 	}
 	apply(a.messages)
 	apply(a.searchHits)
-	a.win.Invalidate()
+	a.refresh()
 }
 
 func (a *app) cacheBody(accountID, folder string, uid uint32, text, html string) {
@@ -1104,7 +1182,7 @@ func (a *app) applyBody(accountID, folder string, uid uint32, text, html string)
 	}
 	apply(a.messages)
 	apply(a.searchHits)
-	a.win.Invalidate()
+	a.refresh()
 }
 
 func (a *app) remoteFolderName() string {

@@ -2,7 +2,14 @@ package mail
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
@@ -189,4 +196,140 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestBuildGoMailMessageSanitizesHeaders(t *testing.T) {
+	out := Outgoing{
+		From:       Address{Name: "Alice\r\nBcc: evil@attacker.com", Email: "alice@example.com"},
+		To:         []Address{{Name: "Bob\r\nX-Injected: yes", Email: "bob@example.com"}},
+		Cc:         []Address{{Name: "Carol\nX-Cc-Injected: yes", Email: "carol@example.com"}},
+		Subject:    "Hello\r\nBcc: leak@attacker.com",
+		Text:       "Body text",
+		InReplyTo:  []string{"id1@example.com\r\nX-Reply-Inject: 1"},
+		References: []string{"ref1@example.com\nX-Ref-Inject: 2"},
+		Attachments: []Attachment{{
+			Filename:    "note\r\nContent-Type: text/html.txt",
+			ContentType: "text/plain",
+			Data:        []byte("hi"),
+		}},
+	}
+	msg, err := buildGoMailMessage(out)
+	if err != nil {
+		t.Fatalf("buildGoMailMessage: %v", err)
+	}
+	var buf bytes.Buffer
+	if _, err := msg.WriteTo(&buf); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	raw := buf.String()
+	for _, line := range strings.Split(raw, "\r\n") {
+		if line == "" {
+			break // end of headers
+		}
+		lower := strings.ToLower(line)
+		for _, injected := range []string{"bcc:", "x-injected:", "x-cc-injected:", "x-reply-inject:", "x-ref-inject:"} {
+			if strings.HasPrefix(lower, injected) {
+				t.Errorf("header injection succeeded with line %q in:\n%s", line, raw)
+			}
+		}
+	}
+	if strings.Contains(raw, "Content-Type: text/html.txt") && strings.Contains(raw, "note\r\n") {
+		t.Errorf("attachment filename retained CRLF: %s", raw)
+	}
+}
+
+func selfSignedCertForHost(t *testing.T, host string) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  key,
+	}
+}
+
+func TestNewSMTPClientTLSConfig(t *testing.T) {
+	cfg := tlsConfigForHost("smtp.example.test")
+	if cfg.ServerName != "smtp.example.test" || cfg.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("tlsConfigForHost = %+v, want ServerName=smtp.example.test MinVersion=TLS1.2", cfg)
+	}
+
+	// Verify TLSSSL enforces MinVersion TLS 1.2 and sends ServerName via SNI.
+	cert := selfSignedCertForHost(t, "localhost")
+	var gotServerName string
+	var gotVersions []uint16
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		tlsConn := tls.Server(conn, &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MaxVersion:   tls.VersionTLS11, // force failure if client enforces MinVersion TLS 1.2
+			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				gotServerName = hello.ServerName
+				gotVersions = append([]uint16(nil), hello.SupportedVersions...)
+				return nil, nil
+			},
+		})
+		_ = tlsConn.Handshake()
+	}()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	clientSSL, err := newSMTPClient(Account{
+		SMTP: Server{Host: "localhost", Port: port, TLS: TLSSSL},
+	}, "")
+	if err != nil {
+		t.Fatalf("newSMTPClient(TLSSSL): %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := clientSSL.DialWithContext(ctx); err == nil {
+		t.Fatal("expected TLS 1.1 server to be rejected by MinVersion TLS 1.2")
+	}
+	<-done
+	if gotServerName != "localhost" {
+		t.Errorf("ServerName = %q, want %q", gotServerName, "localhost")
+	}
+	for _, v := range gotVersions {
+		if v < tls.VersionTLS12 {
+			t.Errorf("client offered TLS version %#x < TLS 1.2", v)
+		}
+	}
+
+	clientStartTLS, err := newSMTPClient(Account{
+		SMTP: Server{Host: "smtp.example.test", Port: 587, TLS: TLSStartTLS},
+	}, "")
+	if err != nil {
+		t.Fatalf("newSMTPClient(TLSStartTLS): %v", err)
+	}
+	if got := clientStartTLS.TLSPolicy(); got != "TLSMandatory" {
+		t.Errorf("StartTLS policy = %q, want TLSMandatory", got)
+	}
 }

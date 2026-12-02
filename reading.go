@@ -60,7 +60,7 @@ func (a *app) readingView(c *ui.Context) {
 			a.quickReplyErr = ""
 			a.quickReplyFor = msg.ID
 		}
-		if a.richBody && a.autoLoadImages && !isDraftMessage(*msg) &&
+		if a.richBody && (a.autoLoadImages || a.isTrustedSender(msg.FromEmail)) && !isDraftMessage(*msg) &&
 			hasRemoteImages(msg.HTML) && !a.remoteImages[msg.ID] &&
 			!a.loadingRemote[msg.ID] && !a.remoteFailed[msg.ID] {
 			a.loadRemoteImages(msg)
@@ -76,6 +76,9 @@ func (a *app) readingView(c *ui.Context) {
 		}
 		a.readingHeader(c, msg, thread)
 		ui.Divider(c)
+		if a.threadView && len(thread) > 1 {
+			a.threadCardsView(c, msg, thread)
+		}
 		if !isDraftMessage(*msg) && msg.Body == "" && msg.HTML == "" && msg.AccountID != "demo" {
 			a.ensureBody(msg)
 			key := msg.ID
@@ -468,36 +471,76 @@ func (a *app) remoteImageBanner(c *ui.Context, msg *Message) {
 			return
 		}
 		ui.Text(c, "远程图片已阻止").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+		if normalizeSenderEmail(msg.FromEmail) != "" && !a.isTrustedSender(msg.FromEmail) {
+			if ui.Button(c, "始终信任此发件人").FontSize(11.5).Clicked() {
+				a.trustSender(msg.FromEmail)
+				a.loadRemoteImages(msg)
+			}
+		}
 		if ui.Button(c, "显示图片").FontSize(11.5).Clicked() {
 			a.loadRemoteImages(msg)
 		}
 	})
 }
 
+func normalizeSenderEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func (a *app) isTrustedSender(email string) bool {
+	key := normalizeSenderEmail(email)
+	return key != "" && a.trustedSenders[key]
+}
+
+func (a *app) trustSender(email string) {
+	key := normalizeSenderEmail(email)
+	if key == "" {
+		return
+	}
+	if a.trustedSenders == nil {
+		a.trustedSenders = map[string]bool{}
+	}
+	a.trustedSenders[key] = true
+	a.saveState()
+}
+
 func (a *app) loadRemoteImages(msg *Message) {
 	if msg == nil || a.loadingRemote[msg.ID] {
 		return
 	}
-	delete(a.remoteFailed, msg.ID)
-	a.loadingRemote[msg.ID] = true
+	if a.loadingRemote == nil {
+		a.loadingRemote = map[string]bool{}
+	}
+	if a.remoteImages == nil {
+		a.remoteImages = map[string]bool{}
+	}
+	if a.remoteHTML == nil {
+		a.remoteHTML = map[string]string{}
+	}
+	if a.remoteFailed == nil {
+		a.remoteFailed = map[string]bool{}
+	}
+	msgID := msg.ID
+	html := inlineCIDImages(msg.HTML, msg.Attachments)
+	if cached := a.remoteHTML[msgID]; cached != "" {
+		html = cached
+	}
+	delete(a.remoteFailed, msgID)
+	a.loadingRemote[msgID] = true
 	a.refresh()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		html := inlineCIDImages(msg.HTML, msg.Attachments)
-		if cached := a.remoteHTML[msg.ID]; cached != "" {
-			html = cached
-		}
 		loaded, any := fetchRemoteImages(ctx, html)
 		a.update(func() {
-			delete(a.loadingRemote, msg.ID)
+			delete(a.loadingRemote, msgID)
 			if any {
-				delete(a.remoteFailed, msg.ID)
-				a.remoteHTML[msg.ID] = loaded
-				a.remoteImages[msg.ID] = true
+				delete(a.remoteFailed, msgID)
+				a.remoteHTML[msgID] = loaded
+				a.remoteImages[msgID] = true
 				a.status = "已显示远程图片"
 			} else {
-				a.remoteFailed[msg.ID] = true
+				a.remoteFailed[msgID] = true
 				a.status = "远程图片加载失败"
 			}
 			a.refresh()
@@ -518,7 +561,7 @@ func fetchRemoteImages(ctx context.Context, html string) (string, bool) {
 	if len(matches) == 0 {
 		return html, false
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := remoteImageClientFactory()
 	seen := map[string]string{}
 	total := 0
 	any := false
@@ -529,6 +572,14 @@ func fetchRemoteImages(ctx context.Context, html string) (string, bool) {
 		src := match[1]
 		if data, ok := seen[src]; ok {
 			html = strings.ReplaceAll(html, src, data)
+			continue
+		}
+		parsed, err := url.Parse(src)
+		if err != nil {
+			continue
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
 			continue
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
@@ -542,14 +593,15 @@ func fetchRemoteImages(ctx context.Context, html string) (string, bool) {
 		}
 		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
 		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "image/") {
+		mediaType, allowedMIME := isAllowedRemoteImageContentType(resp.Header.Get("Content-Type"))
+		if readErr != nil || resp.StatusCode != http.StatusOK || !allowedMIME {
 			continue
 		}
 		if total+len(data) > 20<<20 {
 			continue
 		}
 		total += len(data)
-		uri := "data:" + resp.Header.Get("Content-Type") + ";base64," + base64.StdEncoding.EncodeToString(data)
+		uri := "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 		seen[src] = uri
 		html = strings.ReplaceAll(html, src, uri)
 		any = true
@@ -573,13 +625,18 @@ func (a *app) openAttachment(msg *Message, att Attachment) {
 	if len(att.Data) == 0 {
 		a.ensureAttachments(msg)
 		a.status = "正在下载附件…"
-		a.win.Invalidate()
+		a.refresh()
+		return
+	}
+	if isDangerousAttachment(att.Filename) {
+		a.err = fmt.Sprintf("出于安全考虑，不能直接打开高危附件“%s”，请使用“保存”按钮下载后再谨慎检查", safeAttachmentName(att.Filename))
+		a.refresh()
 		return
 	}
 	path, err := writeAttachmentTemp(att)
 	if err != nil {
 		a.err = "无法打开附件：" + err.Error()
-		a.win.Invalidate()
+		a.refresh()
 		return
 	}
 	if err := mygo.Shell.OpenPath(path); err != nil {
@@ -587,14 +644,14 @@ func (a *app) openAttachment(msg *Message, att Attachment) {
 	} else {
 		a.status = "已打开 " + att.Filename
 	}
-	a.win.Invalidate()
+	a.refresh()
 }
 
 func (a *app) saveAttachment(msg *Message, att Attachment) {
 	if len(att.Data) == 0 {
 		a.ensureAttachments(msg)
 		a.status = "正在下载附件…"
-		a.win.Invalidate()
+		a.refresh()
 		return
 	}
 	go func() {
@@ -609,14 +666,14 @@ func (a *app) saveAttachment(msg *Message, att Attachment) {
 		if err := os.WriteFile(path, att.Data, 0o600); err != nil {
 			a.update(func() {
 				a.err = "保存附件失败：" + err.Error()
-				a.win.Invalidate()
+				a.refresh()
 			})
 			return
 		}
 		mygo.Shell.ShowItemInFolder(path)
 		a.update(func() {
 			a.status = "已保存 " + att.Filename
-			a.win.Invalidate()
+			a.refresh()
 		})
 	}()
 }
@@ -632,14 +689,6 @@ func writeAttachmentTemp(att Attachment) (string, error) {
 		return "", err
 	}
 	return path, nil
-}
-
-func safeAttachmentName(name string) string {
-	name = filepath.Base(strings.TrimSpace(name))
-	if name == "" || name == "." || name == string(filepath.Separator) {
-		name = "attachment"
-	}
-	return strings.NewReplacer("<", "_", ">", "_", ":", "_", `"`, "_", "/", "_", `\`, "_", "|", "_", "?", "_", "*", "_").Replace(name)
 }
 
 func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
@@ -723,6 +772,124 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 			}
 		})
 	})
+}
+
+func (a *app) isThreadExpanded(anchorID string) bool {
+	if a.threadExpanded == nil {
+		return false
+	}
+	return a.threadExpanded[anchorID]
+}
+
+func (a *app) toggleThreadExpanded(anchorID string) {
+	if a.threadExpanded == nil {
+		a.threadExpanded = map[string]bool{}
+	}
+	a.threadExpanded[anchorID] = !a.threadExpanded[anchorID]
+	a.refresh()
+}
+
+// threadCardsView renders compact, quiet inline cards for the other messages in
+// the active conversation between the header and the current message body.
+func (a *app) threadCardsView(c *ui.Context, msg *Message, thread []Message) {
+	if msg == nil {
+		return
+	}
+	earlier := earlierThreadMessages(thread, msg.ID)
+	if len(earlier) == 0 {
+		return
+	}
+	anchorKey := a.threadAnchorID
+	if anchorKey == "" {
+		anchorKey = msg.ID
+	}
+	expanded := a.isThreadExpanded(anchorKey)
+	visible, hiddenCount := visibleThreadCards(earlier, expanded)
+	t := c.Theme()
+
+	ui.Column(c).FillWidth().Padding(10, 24, 10, 28).Gap(6).
+		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		if hiddenCount > 0 {
+			a.threadExpandPill(c, anchorKey, hiddenCount, expanded)
+		}
+		for i, tm := range visible {
+			a.threadCardRow(c, tm, i)
+		}
+	})
+}
+
+func (a *app) threadExpandPill(c *ui.Context, anchorKey string, hiddenCount int, expanded bool) {
+	t := c.Theme()
+	label := fmt.Sprintf("展开更早的 %d 封邮件", hiddenCount)
+	iconName := "chevron-right"
+	if expanded {
+		label = fmt.Sprintf("收起更早的 %d 封邮件", hiddenCount)
+		iconName = "chevron-down"
+	}
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		pill := ui.ButtonBase(c).Label(label).Padding(4, 10).Radius(999).
+			Border(1, t.Border).Gap(5).AlignItems(ui.Center)
+		bg := t.Surface
+		if pill.Hovered() {
+			bg = t.SurfaceHover
+		}
+		pill.Background(pill.AnimateColor("thread-pill-"+anchorKey, bg, ui.Animation{Duration: 120 * time.Millisecond})).
+			Children(func() {
+				ui.Icon(c, icon(iconName)).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+			})
+		if pill.Clicked() {
+			a.toggleThreadExpanded(anchorKey)
+		}
+	})
+}
+
+func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
+	t := c.Theme()
+	sender := strings.TrimSpace(tm.FromName)
+	if sender == "" {
+		sender = strings.TrimSpace(tm.FromEmail)
+	}
+	if sender == "" && isDraftMessage(tm) {
+		sender = "草稿"
+	}
+	preview := threadCardPreview(tm)
+	cardLabel := sender
+	if preview != "" {
+		cardLabel = sender + " " + preview
+	}
+	card := ui.ButtonBase(c).Label(cardLabel).FillWidth().Padding(7, 12).Radius(8).
+		Border(1, t.Border).Gap(8).AlignItems(ui.Center)
+	bg := t.Surface
+	if card.Hovered() {
+		bg = t.SurfaceHover
+	}
+	animKey := fmt.Sprintf("thread-card-%s-%d", tm.ID, index)
+	card.Background(card.AnimateColor(animKey, bg, ui.Animation{Duration: 120 * time.Millisecond})).
+		Children(func() {
+			ui.Avatar(c, msgAvatarName(tm), nil).Size(24, 24)
+			nameColor := t.Text.Mix(t.TextMuted, 0.32)
+			if tm.Unread {
+				nameColor = t.Text
+			}
+			name := ui.Text(c, sender).FontSize(12.5).TextColor(nameColor).SingleLine().MaxWidth(160).Shrink(0)
+			if tm.Unread {
+				name.Bold()
+			}
+			if preview != "" {
+				ui.Text(c, preview).FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
+			} else {
+				ui.Spacer(c)
+			}
+			if tm.HasFiles {
+				ui.Icon(c, icon("paperclip")).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			}
+			ui.Text(c, formatListTime(tm.Date)).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+		})
+	if card.Clicked() {
+		a.threadFocusID = tm.ID
+		a.refresh()
+	}
 }
 
 // readingAction is a compact icon button for the reader's action row.
@@ -812,11 +979,11 @@ func (a *app) toggleStarByID(id string) {
 			defer client.Close()
 			err = client.SetFlag(ctx, folder, uid, "flagged", value)
 		}
-		a.win.Update(func() {
+		a.update(func() {
 			if err != nil {
 				a.err = connectionError(err)
 				a.applyStar(id, accountID, uid, !value)
-				a.win.Invalidate()
+				a.refresh()
 			}
 		})
 	}()
@@ -850,7 +1017,7 @@ func (a *app) applyStar(id, accountID string, uid uint32, value bool) {
 	if a.folder == "starred" && !value {
 		a.removeMessage(id)
 	}
-	a.win.Invalidate()
+	a.refresh()
 }
 
 // setSeenByID marks a message read or unread here and on the server.
@@ -872,10 +1039,12 @@ func (a *app) setSeenByID(msg *Message, seen bool) {
 				a.searchHits[i].Unread = !value
 			}
 		}
-		if !seen {
+		if value {
+			a.status = "已标记为已读"
+		} else {
 			a.status = "已标记为未读"
 		}
-		a.win.Invalidate()
+		a.refresh()
 	}
 	setLocal(seen)
 	if !seen {
@@ -915,24 +1084,11 @@ func (a *app) setSeenByID(msg *Message, seen bool) {
 			err = client.SetFlag(ctx, remote, uid, "\\Seen", seen)
 		}
 		if err != nil {
-			a.win.Update(func() {
+			a.update(func() {
 				a.err = connectionError(err)
 			})
 		}
 	}()
-}
-
-var emailBlockRE = regexp.MustCompile(`(?is)<(script|style|iframe|object|embed|form)[^>]*>.*?</(script|style|iframe|object|embed|form)>`)
-var emailEventRE = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-
-// sanitizeEmailHTML removes the parts of an email body that have no place in
-// a native reader. Rich text parsing never executes scripts, but stripping
-// them keeps their text from appearing as content; links still go through
-// ui.SafeToOpen in the reader.
-func sanitizeEmailHTML(s string) string {
-	s = emailBlockRE.ReplaceAllString(s, "")
-	s = emailEventRE.ReplaceAllString(s, "")
-	return s
 }
 
 func fileAttachments(atts []Attachment) []Attachment {
@@ -959,10 +1115,11 @@ func attachmentsHaveData(atts []Attachment) bool {
 // URIs and shows them in place; nothing is fetched from the network.
 func inlineCIDImages(html string, atts []Attachment) string {
 	for _, att := range atts {
-		if att.ContentID == "" || len(att.Data) == 0 || !strings.HasPrefix(strings.ToLower(att.ContentType), "image/") {
+		mediaType, ok := isAllowedRemoteImageContentType(att.ContentType)
+		if att.ContentID == "" || len(att.Data) == 0 || !ok {
 			continue
 		}
-		data := "data:" + att.ContentType + ";base64," + base64.StdEncoding.EncodeToString(att.Data)
+		data := "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(att.Data)
 		ids := []string{att.ContentID, url.PathEscape(att.ContentID), url.QueryEscape(att.ContentID)}
 		for _, id := range ids {
 			html = strings.ReplaceAll(html, "cid:"+id, data)

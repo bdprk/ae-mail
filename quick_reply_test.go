@@ -63,4 +63,3 @@ func TestQuickReplyEnterSendsInDemo(t *testing.T) {
 		t.Fatalf("status = %q", a.status)
 	}
 }
-

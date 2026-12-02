@@ -22,8 +22,18 @@ func (a *app) messageListView(c *ui.Context) {
 	if a.selected < 0 && len(msgs) > 0 {
 		a.selected = 0
 	}
-	a.list.Key = func(i int) any { return msgs[i].ID }
-	a.list.Label = func(i int) string { return msgs[i].Subject }
+	a.list.Key = func(i int) any {
+		if i < 0 || i >= len(msgs) {
+			return ""
+		}
+		return msgs[i].ID
+	}
+	a.list.Label = func(i int) string {
+		if i < 0 || i >= len(msgs) {
+			return ""
+		}
+		return msgs[i].Subject
+	}
 	a.list.Selected = &a.selected
 
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
@@ -60,20 +70,26 @@ func (a *app) messageListView(c *ui.Context) {
 		a.bulkBar(c)
 
 		if len(msgs) == 0 {
-			empty := "这里还没有邮件"
-			hint := ""
-			if strings.TrimSpace(a.search) != "" {
-				empty = "没有匹配的邮件"
-				hint = "换个关键词，或清空搜索再试"
-			} else if a.filter > 0 {
-				empty = "这个筛选下没有邮件"
-				hint = "切回「全部」看看"
-			}
-			ui.Column(c).Fill().Center().Gap(8).Children(func() {
-				ui.Icon(c, icon("inbox")).FontSize(34).TextColor(t.TextMuted)
-				ui.Text(c, empty).FontSize(14).TextColor(t.TextMuted)
+			iconName, empty, hint := emptyListState(a.folder, a.search, a.filter)
+			hasSearch := strings.TrimSpace(a.search) != ""
+			ui.Column(c).Fill().Center().Padding(24).Gap(10).Children(func() {
+				ui.Box(c).Size(56, 56).Radius(16).Background(t.SurfaceHover).Center().Children(func() {
+					ui.Icon(c, icon(iconName)).FontSize(24).TextColor(t.TextMuted)
+				})
+				ui.Text(c, empty).FontSize(14.5).TextColor(t.Text).TextAlign(ui.Center)
 				if hint != "" {
-					ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Wrap().TextAlign(ui.Center)
+				}
+				if hasSearch {
+					if ui.Button(c, "清空搜索").FontSize(12).Clicked() {
+						a.clearSearch()
+					}
+				} else if a.filter > 0 {
+					if ui.Button(c, "查看全部").FontSize(12).Clicked() {
+						a.filter = 0
+						a.selected = 0
+						a.selectedIDs.Clear()
+					}
 				}
 			})
 			return
@@ -83,6 +99,56 @@ func (a *app) messageListView(c *ui.Context) {
 			a.messageRow(row, msgs)
 		})
 		list.Opacity(list.AnimateTo(fmt.Sprintf("list-%s-%d", a.folder, a.filter), 1, ui.Animation{Duration: 180 * time.Millisecond, NonMotion: true}))
+	})
+}
+
+// emptyListState maps the current folder, search query and filter to a
+// semantic icon, heading and recovery hint when the message list is empty.
+func emptyListState(folder, search string, filter int) (iconName, title, hint string) {
+	if strings.TrimSpace(search) != "" {
+		return "search", "没有匹配的邮件", "可尝试 from:发件人 或 is:unread，或清空搜索再试"
+	}
+	if filter > 0 {
+		return "inbox", "这个筛选下没有邮件", "切回「全部」查看当前文件夹的邮件"
+	}
+	switch strings.ToLower(strings.TrimSpace(folder)) {
+	case "inbox", "unified", "":
+		return "inbox", "收件箱已清空", ""
+	case "starred":
+		return "star", "还没有星标邮件", ""
+	case "drafts":
+		return "file-text", "没有未发送的草稿", ""
+	case "sent":
+		return "send", "还没有已发送邮件", ""
+	case "archive":
+		return "archive", "还没有归档邮件", ""
+	case "junk":
+		return "circle-alert", "没有垃圾邮件", ""
+	case "trash":
+		return "trash-2", "废纸篓是空的", ""
+	default:
+		return "inbox", "这里还没有邮件", ""
+	}
+}
+
+// listChip renders a quiet, compact rounded pill for metadata such as thread
+// counts, account names or folder tags inside a message list row.
+func listChip(c *ui.Context, text string, accent bool) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	t := c.Theme()
+	bg := t.SurfaceHover
+	fg := t.TextMuted
+	if accent {
+		bg = t.Selection
+		fg = t.AccentPressed
+		if t.Dark {
+			fg = t.AccentHover
+		}
+	}
+	ui.Box(c).Shrink(0).Padding(2, 6).Radius(5).Background(bg).Children(func() {
+		ui.Text(c, text).FontSize(10.5).TextColor(fg).SingleLine()
 	})
 }
 
@@ -108,12 +174,12 @@ func msgAvatarName(m Message) string {
 }
 
 func (a *app) messageRow(row ui.ListRow, msgs []Message) {
-	rc := row.Context
-	t := rc.Theme()
-	m := msgs[row.Index]
 	if row.Index < 0 || row.Index >= len(msgs) {
 		return
 	}
+	rc := row.Context
+	t := rc.Theme()
+	m := msgs[row.Index]
 
 	selected := row.Selected() || a.selectedIDs.Has(m.ID)
 	bg := ui.Transparent
@@ -126,7 +192,12 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 	case row.Hovered():
 		bg = t.SurfaceHover
 	}
-	textMain := t.Text
+	senderColor := t.Text
+	subjectColor := t.Text
+	if !m.Unread {
+		senderColor = t.Text.Mix(t.TextMuted, 0.32)
+		subjectColor = t.Text.Mix(t.TextMuted, 0.45)
+	}
 	textSub := t.TextMuted
 
 	rowEl := ui.Row(rc).FillWidth().Padding(12, 14, 12, 14).Gap(10).AlignItems(ui.Start)
@@ -142,24 +213,24 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 
 		ui.Column(rc).Grow(1).Gap(2).Children(func() {
 			ui.Row(rc).AlignItems(ui.Center).Gap(6).Children(func() {
-				name := ui.Text(rc, m.FromName).FontSize(13.5).SingleLine().Grow(1).TextColor(textMain)
+				name := ui.Text(rc, m.FromName).FontSize(13.5).SingleLine().Grow(1).TextColor(senderColor)
 				if m.Unread {
 					name.Bold()
 				}
 				if a.isSearching() {
-					ui.Text(rc, a.folderLabel(m.Folder)).FontSize(10.5).TextColor(textSub)
+					listChip(rc, a.folderLabel(m.Folder), false)
 				} else if a.folder == "unified" {
 					if label := a.accountLabel(m.AccountID); label != "" {
-						ui.Text(rc, label).FontSize(10.5).TextColor(textSub).SingleLine()
+						listChip(rc, label, false)
 					}
 				}
 				if m.ThreadCount > 1 {
-					ui.Text(rc, fmt.Sprintf("%d 封", m.ThreadCount)).FontSize(10.5).TextColor(textSub)
+					listChip(rc, fmt.Sprintf("%d 封", m.ThreadCount), m.ThreadUnread > 0 || m.Unread)
 				}
-				ui.Text(rc, formatListTime(m.Date)).FontSize(11.5).TextColor(textSub)
+				ui.Text(rc, formatListTime(m.Date)).FontSize(11.5).TextColor(textSub).Shrink(0)
 			})
 			ui.Row(rc).Gap(4).AlignItems(ui.Center).Children(func() {
-				subj := ui.Text(rc, m.Subject).FontSize(13).SingleLine().Grow(1).TextColor(textMain)
+				subj := ui.Text(rc, m.Subject).FontSize(13).SingleLine().Grow(1).TextColor(subjectColor)
 				if m.Unread {
 					subj.Bold()
 				}
@@ -192,8 +263,4 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 			}
 		}
 	})
-	// Keep the subject out of the layout when the attachment row already
-	// shows it; the branch above is intentionally simple and the duplicate is
-	// hidden by drawing the row content in a single column.
-	_ = strings.TrimSpace(m.Subject)
 }

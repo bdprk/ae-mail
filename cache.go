@@ -366,17 +366,20 @@ func (a *app) ensureSearch() {
 	if query == a.searchScope {
 		return
 	}
+	parsed := parseSearchQuery(query)
+	seed := parsed.ftsSeedTerm()
 	a.searchScope = query
 	a.searchHits = nil
-	a.searching = query != "" && a.isSearching()
-	if !a.isSearching() {
+	a.searchHitsSeed = ""
+	a.searching = seed != "" && a.isSearching()
+	if !a.searching {
 		return
 	}
-	go func(scope string) {
+	go func(scope, ftsQuery string) {
 		time.Sleep(160 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		hits, err := a.store.Search(ctx, "", scope, 120)
+		hits, err := a.store.Search(ctx, "", ftsQuery, 120)
 		a.update(func() {
 			if a.searchScope != scope {
 				return
@@ -384,6 +387,7 @@ func (a *app) ensureSearch() {
 			a.searching = false
 			if err != nil {
 				a.searchHits = nil
+				a.searchHitsSeed = ""
 				a.refresh()
 				return
 			}
@@ -392,9 +396,10 @@ func (a *app) ensureSearch() {
 				out = append(out, messageFromCache(hit))
 			}
 			a.searchHits = out
+			a.searchHitsSeed = ftsQuery
 			a.refresh()
 		})
-	}(query)
+	}(query, seed)
 }
 
 // touchRead marks a message read locally and on the server, once.

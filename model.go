@@ -14,14 +14,15 @@ type Server struct {
 
 // Account is one configured mailbox.
 type Account struct {
-	ID       string
-	Name     string
-	Email    string
-	Username string
-	Auth     string // "password" or "oauth2"
-	Provider string
-	IMAP     Server
-	SMTP     Server
+	ID        string
+	Name      string
+	Email     string
+	Username  string
+	Auth      string // "password" or "oauth2"
+	Provider  string
+	Signature string `json:"signature,omitempty"`
+	IMAP      Server
+	SMTP      Server
 }
 
 // Folder is one mailbox folder shown in the sidebar.

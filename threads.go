@@ -206,3 +206,59 @@ func latestThreadTime(msgs []Message) time.Time {
 	}
 	return msgs[0].Date
 }
+
+// earlierThreadMessages returns every message in thread other than activeID,
+// sorted chronologically (oldest first) for inline thread cards.
+func earlierThreadMessages(thread []Message, activeID string) []Message {
+	if len(thread) == 0 {
+		return nil
+	}
+	out := make([]Message, 0, len(thread))
+	for _, m := range thread {
+		if activeID != "" && m.ID == activeID {
+			continue
+		}
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Date.Before(out[j].Date)
+	})
+	return out
+}
+
+// threadCardPreview returns a single-line summary for a collapsed thread card,
+// preferring Message.Preview and falling back to the first non-empty body line.
+func threadCardPreview(m Message) string {
+	if s := normalizeSingleLine(m.Preview); s != "" {
+		return s
+	}
+	body := strings.ReplaceAll(m.Body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	for _, line := range strings.Split(body, "\n") {
+		if s := normalizeSingleLine(line); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func normalizeSingleLine(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+// visibleThreadCards returns the earlier thread cards to display and the number
+// of older messages hidden behind the expand toggle. When there are more than
+// 3 earlier messages and expanded is false, only the most recent 2 are shown.
+func visibleThreadCards(earlier []Message, expanded bool) ([]Message, int) {
+	if len(earlier) <= 3 {
+		return earlier, 0
+	}
+	hidden := len(earlier) - 2
+	if expanded {
+		return earlier, hidden
+	}
+	return earlier[len(earlier)-2:], hidden
+}

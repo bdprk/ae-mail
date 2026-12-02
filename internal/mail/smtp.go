@@ -84,9 +84,9 @@ func newSMTPClient(account Account, secret string) (*gomail.Client, error) {
 	}
 	switch account.SMTP.TLS {
 	case TLSSSL:
-		options = append(options, gomail.WithSSL())
+		options = append(options, gomail.WithSSL(), gomail.WithTLSConfig(tlsConfigForHost(account.SMTP.Host)))
 	case TLSStartTLS:
-		options = append(options, gomail.WithTLSPolicy(gomail.TLSMandatory))
+		options = append(options, gomail.WithTLSPolicy(gomail.TLSMandatory), gomail.WithTLSConfig(tlsConfigForHost(account.SMTP.Host)))
 	default:
 		options = append(options, gomail.WithTLSPolicy(gomail.NoTLS))
 	}
@@ -119,9 +119,18 @@ func newSMTPClient(account Account, secret string) (*gomail.Client, error) {
 	return gomail.NewClient(account.SMTP.Host, options...)
 }
 
+var headerInjectionReplacer = strings.NewReplacer("\r", "", "\n", "", "\x00", "")
+
+func sanitizeHeaderValue(value string) string {
+	return headerInjectionReplacer.Replace(value)
+}
+
 func buildGoMailMessage(out Outgoing) (*gomail.Msg, error) {
 	message := gomail.NewMsg()
-	message.FromMailAddress(&netmail.Address{Name: out.From.Name, Address: out.From.Email})
+	message.FromMailAddress(&netmail.Address{
+		Name:    sanitizeHeaderValue(out.From.Name),
+		Address: sanitizeHeaderValue(out.From.Email),
+	})
 	if len(out.To) > 0 {
 		message.ToMailAddress(convertToNetMail(out.To)...)
 	}
@@ -131,7 +140,7 @@ func buildGoMailMessage(out Outgoing) (*gomail.Msg, error) {
 	if len(out.Bcc) > 0 {
 		message.BccMailAddress(convertToNetMail(out.Bcc)...)
 	}
-	message.Subject(out.Subject)
+	message.Subject(sanitizeHeaderValue(out.Subject))
 
 	switch {
 	case strings.TrimSpace(out.HTML) != "" && strings.TrimSpace(out.Text) != "":
@@ -145,13 +154,13 @@ func buildGoMailMessage(out Outgoing) (*gomail.Msg, error) {
 
 	for index := range out.Attachments {
 		attachment := out.Attachments[index]
-		filename := strings.TrimSpace(attachment.Filename)
+		filename := strings.TrimSpace(sanitizeHeaderValue(attachment.Filename))
 		if filename == "" {
 			filename = fmt.Sprintf("attachment-%d", index+1)
 		}
 		fileOptions := []gomail.FileOption{gomail.WithFileName(filename)}
-		if strings.TrimSpace(attachment.ContentType) != "" {
-			fileOptions = append(fileOptions, gomail.WithFileContentType(gomail.ContentType(attachment.ContentType)))
+		if ct := strings.TrimSpace(sanitizeHeaderValue(attachment.ContentType)); ct != "" {
+			fileOptions = append(fileOptions, gomail.WithFileContentType(gomail.ContentType(ct)))
 		}
 		if err := message.AttachReader(filename, bytes.NewReader(attachment.Data), fileOptions...); err != nil {
 			return nil, fmt.Errorf("mail: attach %q: %w", filename, err)
@@ -178,10 +187,14 @@ func buildGoMailMessage(out Outgoing) (*gomail.Msg, error) {
 func convertToNetMail(addresses []Address) []*netmail.Address {
 	result := make([]*netmail.Address, 0, len(addresses))
 	for _, address := range addresses {
-		if strings.TrimSpace(address.Email) == "" {
+		email := strings.TrimSpace(sanitizeHeaderValue(address.Email))
+		if email == "" {
 			continue
 		}
-		result = append(result, &netmail.Address{Name: address.Name, Address: address.Email})
+		result = append(result, &netmail.Address{
+			Name:    sanitizeHeaderValue(address.Name),
+			Address: email,
+		})
 	}
 	return result
 }
@@ -189,7 +202,7 @@ func convertToNetMail(addresses []Address) []*netmail.Address {
 func formatMessageIDs(ids []string) string {
 	cleaned := make([]string, 0, len(ids))
 	for _, id := range ids {
-		id = strings.TrimSpace(strings.Trim(id, "<>"))
+		id = strings.TrimSpace(strings.Trim(sanitizeHeaderValue(id), "<>"))
 		if id != "" {
 			cleaned = append(cleaned, id)
 		}

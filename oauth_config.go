@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 
 	"ae-mail/internal/oauth"
 
@@ -28,29 +29,38 @@ func envOr(value, key string) string {
 	return value
 }
 
-func googleOAuthConfig() (oauth.Config, bool) {
+func (a *app) googleOAuthConfig() (oauth.Config, bool) {
 	id := envOr(GoogleClientID, "AE_GOOGLE_CLIENT_ID")
+	if strings.TrimSpace(a.oauthGoogleID) != "" {
+		id = strings.TrimSpace(a.oauthGoogleID)
+	}
 	secret := envOr(GoogleClientSecret, "AE_GOOGLE_CLIENT_SECRET")
+	if strings.TrimSpace(a.oauthGoogleSecret) != "" {
+		secret = strings.TrimSpace(a.oauthGoogleSecret)
+	}
 	if id == "" || secret == "" {
 		return oauth.Config{}, false
 	}
 	return oauth.GoogleConfig(id, secret), true
 }
 
-func microsoftOAuthConfig() (oauth.Config, bool) {
+func (a *app) microsoftOAuthConfig() (oauth.Config, bool) {
 	id := envOr(MicrosoftClientID, "AE_MICROSOFT_CLIENT_ID")
+	if strings.TrimSpace(a.oauthMicrosoftID) != "" {
+		id = strings.TrimSpace(a.oauthMicrosoftID)
+	}
 	if id == "" {
 		return oauth.Config{}, false
 	}
 	return oauth.MicrosoftConfig(id), true
 }
 
-func oauthConfigFor(provider string) (oauth.Config, bool) {
+func (a *app) oauthConfigFor(provider string) (oauth.Config, bool) {
 	switch provider {
 	case "gmail", "google":
-		return googleOAuthConfig()
+		return a.googleOAuthConfig()
 	case "outlook", "microsoft":
-		return microsoftOAuthConfig()
+		return a.microsoftOAuthConfig()
 	}
 	return oauth.Config{}, false
 }
@@ -80,7 +90,7 @@ func (a *app) secretForAccount(acc *Account) string {
 	if refresh == "" {
 		return ""
 	}
-	cfg, ok := oauthConfigFor(acc.Provider)
+	cfg, ok := a.oauthConfigFor(acc.Provider)
 	if !ok {
 		return ""
 	}

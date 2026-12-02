@@ -5,12 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
-	"mime"
-	"net"
 	"net/textproto"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +17,6 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
-	"github.com/emersion/go-message/charset"
 )
 
 const defaultDialTimeout = 30 * time.Second
@@ -40,99 +37,6 @@ type Client struct {
 
 	mu     sync.Mutex
 	closed bool
-}
-
-// Connect establishes and authenticates an IMAP connection. Secret is a
-// password or, when account.Auth is "oauth2", an OAuth2 access token.
-func Connect(ctx context.Context, account Account, secret string) (*Client, error) {
-	if strings.TrimSpace(account.IMAP.Host) == "" {
-		return nil, fmt.Errorf("%w: IMAP host is empty", ErrInvalidAccount)
-	}
-	account.IMAP = normalizedServer(account.IMAP, true)
-	if strings.TrimSpace(account.Username) == "" {
-		account.Username = account.Email
-	}
-	if strings.TrimSpace(account.Auth) == "" {
-		account.Auth = "password"
-	}
-	if strings.EqualFold(account.Auth, "oauth2") && strings.TrimSpace(secret) == "" {
-		return nil, fmt.Errorf("%w: OAuth2 access token is empty", ErrInvalidAccount)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	options := &imapclient.Options{
-		TLSConfig:   tlsConfigForHost(account.IMAP.Host),
-		WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader},
-		Dialer:      &net.Dialer{Timeout: dialTimeoutForContext(ctx)},
-	}
-	address := net.JoinHostPort(account.IMAP.Host, strconv.Itoa(account.IMAP.Port))
-
-	type dialResult struct {
-		client *imapclient.Client
-		err    error
-	}
-	resultCh := make(chan dialResult, 1)
-	go func() {
-		var client *imapclient.Client
-		var err error
-		switch account.IMAP.TLS {
-		case TLSSSL:
-			client, err = imapclient.DialTLS(address, options)
-		case TLSStartTLS:
-			client, err = imapclient.DialStartTLS(address, options)
-		default:
-			client, err = imapclient.DialInsecure(address, options)
-		}
-		resultCh <- dialResult{client: client, err: err}
-	}()
-
-	var conn *imapclient.Client
-	select {
-	case result := <-resultCh:
-		if result.err != nil {
-			return nil, fmt.Errorf("mail: connect to IMAP %s: %w", address, result.err)
-		}
-		conn = result.client
-	case <-ctx.Done():
-		go func() {
-			if result := <-resultCh; result.client != nil {
-				_ = result.client.Close()
-			}
-		}()
-		return nil, ctx.Err()
-	}
-
-	if err := conn.WaitGreeting(); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("mail: IMAP greeting from %s: %w", address, err)
-	}
-
-	if err := waitIMAPCommand(ctx, conn, func() error {
-		if strings.EqualFold(account.Auth, "oauth2") {
-			return conn.Authenticate(oauthSASLClient(conn, account, secret))
-		}
-		return conn.Login(account.Username, secret).Wait()
-	}); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("mail: IMAP authentication for %s failed: %w", account.Username, err)
-	}
-
-	if shouldSendIMAPID(account) {
-		// NetEase servers reject SELECT with "Unsafe Login" until the client
-		// identifies itself. The ID command is harmless on servers that
-		// support it, and errors are deliberately ignored.
-		_, _ = conn.ID(&imap.IDData{
-			Name:    "AE Mail",
-			Version: "1.0.0",
-			OS:      runtime.GOOS,
-			Vendor:  "AE Mail",
-		}).Wait()
-	}
-
-	caps := conn.Caps()
-	return &Client{account: account, conn: conn, caps: caps}, nil
 }
 
 // Account returns the account used by this client.
@@ -302,67 +206,266 @@ func (c *Client) SyncFolder(ctx context.Context, folder string, limit int) ([]Me
 			return nil
 		}
 		sort.Slice(uids, func(i, j int) bool { return uids[i] > uids[j] })
-
-		var uidSet imap.UIDSet
-		for _, uid := range uids {
-			uidSet.AddNum(uid)
-		}
-
-		referencesSection := &imap.FetchItemBodySection{
-			Specifier:    imap.PartSpecifierHeader,
-			HeaderFields: []string{"References"},
-			Peek:         true,
-		}
-		fetchOptions := &imap.FetchOptions{
-			UID:           true,
-			Envelope:      true,
-			Flags:         true,
-			InternalDate:  true,
-			RFC822Size:    true,
-			BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-			BodySection:   []*imap.FetchItemBodySection{referencesSection},
-		}
-		buffers, fetchErr := c.conn.Fetch(uidSet, fetchOptions).Collect()
-		if fetchErr != nil {
-			return fmt.Errorf("mail: fetch messages in %q: %w", folder, fetchErr)
-		}
-		byUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(buffers))
-		for _, buffer := range buffers {
-			if buffer != nil {
-				byUID[buffer.UID] = buffer
-			}
-		}
-
-		summaries = make([]MessageSummary, 0, len(uids))
-		bodyStructures := make(map[uint32]imap.BodyStructure, len(uids))
-		for _, uid := range uids {
-			buffer := byUID[uid]
-			if buffer == nil {
-				continue
-			}
-			summary := summaryFromFetchBuffer(buffer)
-			if references := parseReferencesHeader(buffer.FindBodySection(referencesSection)); len(references) > 0 {
-				summary.References = references
-			}
-			summaries = append(summaries, summary)
-			bodyStructures[summary.UID] = buffer.BodyStructure
-		}
-
-		for i := range summaries {
-			part, isHTML := previewPart(bodyStructures[summaries[i].UID])
-			if part == nil {
-				continue
-			}
-			previewBytes, previewErr := c.fetchPartialSection(imap.UID(summaries[i].UID), part.Path)
-			if previewErr != nil {
-				continue
-			}
-			summaries[i].Preview = previewText(previewBytes, part, isHTML)
-		}
-		return nil
+		var fetchErr error
+		summaries, fetchErr = c.fetchSummaries(folder, uids)
+		return fetchErr
 	})
 	if err != nil {
 		return nil, err
+	}
+	return summaries, nil
+}
+
+// SearchCriteria defines server-side IMAP UID SEARCH filters.
+type SearchCriteria struct {
+	Text        string
+	From        string
+	To          string
+	Subject     string
+	UnreadOnly  bool
+	ReadOnly    bool
+	FlaggedOnly bool
+}
+
+// SearchFolder searches a folder on the IMAP server via UID SEARCH, sorts
+// matching UIDs newest-first, and fetches only the requested [offset, offset+limit)
+// page of message summaries.
+func (c *Client) SearchFolder(ctx context.Context, folder string, criteria SearchCriteria, limit, offset int) ([]MessageSummary, bool, error) {
+	if strings.TrimSpace(folder) == "" {
+		return nil, false, fmt.Errorf("%w: folder name is empty", ErrInvalidAccount)
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if criteria.UnreadOnly && criteria.ReadOnly {
+		return nil, false, nil
+	}
+
+	imapCriteria := buildIMAPSearchCriteria(criteria)
+	var (
+		summaries []MessageSummary
+		hasMore   bool
+	)
+	err := c.do(ctx, func() error {
+		selected, err := c.conn.Select(folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+		if err != nil {
+			return fmt.Errorf("mail: select folder %q: %w", folder, err)
+		}
+		if selected.NumMessages == 0 {
+			return nil
+		}
+
+		data, searchErr := c.conn.UIDSearch(&imapCriteria, nil).Wait()
+		if searchErr != nil && isCharsetSearchError(searchErr) && !imapCriteriaIsASCII(&imapCriteria) {
+			// Some IMAP4rev1 servers reject SEARCH CHARSET UTF-8 with BADCHARSET;
+			// degrade to any remaining US-ASCII/flag criteria before failing.
+			fallback := asciiFallbackIMAPCriteria(&imapCriteria)
+			if hasEffectiveIMAPCriteria(&fallback) {
+				data, searchErr = c.conn.UIDSearch(&fallback, nil).Wait()
+			}
+		}
+		if searchErr != nil {
+			return fmt.Errorf("mail: search folder %q: %w", folder, searchErr)
+		}
+		if data == nil {
+			return nil
+		}
+
+		uids := data.AllUIDs()
+		if len(uids) == 0 {
+			return nil
+		}
+		sort.Slice(uids, func(i, j int) bool { return uids[i] > uids[j] })
+
+		if offset >= len(uids) {
+			return nil
+		}
+		end := offset + limit
+		if end > len(uids) {
+			end = len(uids)
+		}
+		hasMore = end < len(uids)
+
+		var fetchErr error
+		summaries, fetchErr = c.fetchSummaries(folder, uids[offset:end])
+		return fetchErr
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return summaries, hasMore, nil
+}
+
+func buildIMAPSearchCriteria(criteria SearchCriteria) imap.SearchCriteria {
+	var out imap.SearchCriteria
+	for _, token := range strings.Fields(criteria.Text) {
+		out.Text = append(out.Text, token)
+	}
+	if from := strings.TrimSpace(criteria.From); from != "" {
+		out.Header = append(out.Header, imap.SearchCriteriaHeaderField{Key: "From", Value: from})
+	}
+	if to := strings.TrimSpace(criteria.To); to != "" {
+		out.Header = append(out.Header, imap.SearchCriteriaHeaderField{Key: "To", Value: to})
+	}
+	if subject := strings.TrimSpace(criteria.Subject); subject != "" {
+		out.Header = append(out.Header, imap.SearchCriteriaHeaderField{Key: "Subject", Value: subject})
+	}
+	if criteria.UnreadOnly {
+		out.NotFlag = append(out.NotFlag, imap.FlagSeen)
+	}
+	if criteria.ReadOnly {
+		out.Flag = append(out.Flag, imap.FlagSeen)
+	}
+	if criteria.FlaggedOnly {
+		out.Flag = append(out.Flag, imap.FlagFlagged)
+	}
+	return out
+}
+
+func isCharsetSearchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		if imapErr.Code == imap.ResponseCodeBadCharset {
+			return true
+		}
+		upperText := strings.ToUpper(imapErr.Text)
+		if strings.Contains(upperText, "BADCHARSET") || strings.Contains(upperText, "CHARSET") {
+			return true
+		}
+	}
+	upper := strings.ToUpper(err.Error())
+	return strings.Contains(upper, "BADCHARSET") || strings.Contains(upper, "CHARSET")
+}
+
+func imapCriteriaIsASCII(c *imap.SearchCriteria) bool {
+	for _, s := range c.Text {
+		if !isASCIIString(s) {
+			return false
+		}
+	}
+	for _, kv := range c.Header {
+		if !isASCIIString(kv.Key) || !isASCIIString(kv.Value) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiOnlyString(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] <= 0x7f {
+			b.WriteByte(s[i])
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func asciiFallbackIMAPCriteria(c *imap.SearchCriteria) imap.SearchCriteria {
+	out := imap.SearchCriteria{
+		Flag:    append([]imap.Flag(nil), c.Flag...),
+		NotFlag: append([]imap.Flag(nil), c.NotFlag...),
+	}
+	for _, s := range c.Text {
+		if ascii := asciiOnlyString(s); ascii != "" {
+			out.Text = append(out.Text, strings.Fields(ascii)...)
+		}
+	}
+	for _, kv := range c.Header {
+		if ascii := asciiOnlyString(kv.Value); ascii != "" {
+			out.Header = append(out.Header, imap.SearchCriteriaHeaderField{
+				Key:   kv.Key,
+				Value: ascii,
+			})
+		}
+	}
+	return out
+}
+
+func hasEffectiveIMAPCriteria(c *imap.SearchCriteria) bool {
+	return len(c.Text) > 0 || len(c.Header) > 0 || len(c.Flag) > 0 || len(c.NotFlag) > 0
+}
+
+// fetchSummaries fetches headers, flags, body structure and text previews for
+// uids in the exact order given. The caller must hold c.mu via c.do and have
+// selected folder.
+func (c *Client) fetchSummaries(folder string, uids []imap.UID) ([]MessageSummary, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	var uidSet imap.UIDSet
+	for _, uid := range uids {
+		uidSet.AddNum(uid)
+	}
+
+	referencesSection := &imap.FetchItemBodySection{
+		Specifier:    imap.PartSpecifierHeader,
+		HeaderFields: []string{"References"},
+		Peek:         true,
+	}
+	fetchOptions := &imap.FetchOptions{
+		UID:           true,
+		Envelope:      true,
+		Flags:         true,
+		InternalDate:  true,
+		RFC822Size:    true,
+		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+		BodySection:   []*imap.FetchItemBodySection{referencesSection},
+	}
+	buffers, fetchErr := c.conn.Fetch(uidSet, fetchOptions).Collect()
+	if fetchErr != nil {
+		return nil, fmt.Errorf("mail: fetch messages in %q: %w", folder, fetchErr)
+	}
+	byUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(buffers))
+	for _, buffer := range buffers {
+		if buffer != nil {
+			byUID[buffer.UID] = buffer
+		}
+	}
+
+	summaries := make([]MessageSummary, 0, len(uids))
+	bodyStructures := make(map[uint32]imap.BodyStructure, len(uids))
+	for _, uid := range uids {
+		buffer := byUID[uid]
+		if buffer == nil {
+			continue
+		}
+		summary := summaryFromFetchBuffer(buffer)
+		if references := parseReferencesHeader(buffer.FindBodySection(referencesSection)); len(references) > 0 {
+			summary.References = references
+		}
+		summaries = append(summaries, summary)
+		bodyStructures[summary.UID] = buffer.BodyStructure
+	}
+
+	for i := range summaries {
+		part, isHTML := previewPart(bodyStructures[summaries[i].UID])
+		if part == nil {
+			continue
+		}
+		previewBytes, previewErr := c.fetchPartialSection(imap.UID(summaries[i].UID), part.Path)
+		if previewErr != nil {
+			continue
+		}
+		summaries[i].Preview = previewText(previewBytes, part, isHTML)
 	}
 	return summaries, nil
 }
@@ -743,7 +846,7 @@ func shouldSendIMAPID(account Account) bool {
 		provider = providerForDomain(domainOfEmail(account.Email))
 	}
 	switch provider {
-	case "163", "126", "yeah", "qq":
+	case "163", "126", "yeah", "188", "163vip", "126vip", "qq":
 		return true
 	default:
 		return false

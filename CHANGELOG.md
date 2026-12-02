@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.1.1
+
+- Gmail and Outlook now default to account authorization on the sign-in page,
+  like Thunderbird. Outlook hides the password field entirely; Gmail keeps an
+  app-password fallback behind "改用应用专用密码".
+- When no OAuth client is configured, the sign-in page opens a one-time inline
+  card for the Google or Microsoft client ID, with the console link and the
+  required redirect/API steps. The user no longer has to leave sign-in for
+  Settings and come back.
+- Clarified that Thunderbird ships its own registered OAuth clients; AE Mail
+  cannot reuse those IDs, so it asks for the user's own desktop client once.
+- Also rolls up the previously unreleased search operators (`from:`, `to:`,
+  `subject:`, `has:`, `is:`), snooze/send later, stricter link and remote-image
+  safety checks, and conversation cards, with their tests.
+
+## 1.1.0
+
+- Sign-in now follows Thunderbird's fallback strategy: it tries the address and
+  its local part as the username, LOGIN plus the SASL mechanisms the server
+  advertises (PLAIN, LOGIN, CRAM-MD5), and the paired implicit-TLS/STARTTLS
+  ports (993 <-> 143, 465 <-> 587). The working combination is saved back to
+  the account.
+- Server discovery adds MX-record inference (including Google Workspace,
+  Microsoft 365, Tencent Exmail, Alibaba Mail, Zoho, Yandex, Mail.ru, GMX and
+  AOL hosters) and presets for 188, NetEase VIP 163/126, Alibaba
+  personal/enterprise, Exmail, 139, 189, Zoho (global/China/EU/enterprise),
+  Yahoo! JAPAN, Yandex, AOL, GMX and Mail.ru.
+- Login failures are diagnosed per provider with numbered steps and links:
+  Gmail app passwords, Outlook/Microsoft 365 OAuth, QQ/163/126 authorization
+  codes, Alibaba/Exmail administrator switches, and 163's IMAP `ID`
+  requirement. Bridge and TLS failures get their own messages.
+- The error banner offers "sign in again", which reopens the account with its
+  saved settings and password prompt instead of requiring account deletion.
+- Gmail and Outlook OAuth buttons appear when a client ID is saved in
+  Settings -> OAuth sign-in. Outlook.com personal accounts need OAuth because
+  Microsoft retired basic authentication; Gmail still accepts app passwords.
+- Added unit tests for the login matrix, provider hints, MX discovery, and the
+  sign-in UI.
+
 ## 1.0.11
 
 - Remote images now load automatically when a message opens, so HTML mail

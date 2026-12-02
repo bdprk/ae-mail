@@ -16,19 +16,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const maxTotalAttachmentBytes = 25 * 1024 * 1024
+
 type composeState struct {
-	account     *Account
-	mode        string
-	original    *Message
-	to          string
-	cc          string
-	bcc         string
-	subject     string
-	body        string
-	showCc      bool
-	sending     bool
-	err         string
-	attachments []mail.Attachment
+	account            *Account
+	mode               string
+	original           *Message
+	to                 string
+	cc                 string
+	bcc                string
+	subject            string
+	body               string
+	showCc             bool
+	sending            bool
+	err                string
+	attachments        []mail.Attachment
+	loadingAttachments bool
+	attachmentErr      string
 
 	draftID         string
 	draftAccountID  string
@@ -41,13 +45,14 @@ func newComposeState(acc *Account, original *Message) *composeState {
 	co := &composeState{account: acc, mode: "new", original: original}
 	if acc != nil {
 		co.draftAccountID = acc.ID
+		co.body = applySignature("", acc.Signature, "new")
 	}
 	return co
 }
 
-func (a *app) openReply(msg *Message, all bool) {
+func (a *app) prepareReply(msg *Message, all bool) *composeState {
 	if msg == nil {
-		return
+		return nil
 	}
 	// Reply from the account that received the mail, not whichever account is
 	// currently selected in a unified view.
@@ -79,7 +84,11 @@ func (a *app) openReply(msg *Message, all bool) {
 		}
 		cc = strings.Join(uniqueStrings(keep), ", ")
 	}
-	c := &composeState{
+	body := "\n\n" + formatFullTime(msg.Date) + "，" + msg.FromName + " 写道：\n" + quoteText(msg.Body)
+	if acc != nil {
+		body = applySignature(body, acc.Signature, "reply")
+	}
+	return &composeState{
 		account:        acc,
 		draftAccountID: accountIDOf(acc),
 		mode:           "reply",
@@ -88,19 +97,30 @@ func (a *app) openReply(msg *Message, all bool) {
 		cc:             cc,
 		showCc:         cc != "",
 		subject:        replySubject(msg.Subject),
-		body:           "\n\n" + formatFullTime(msg.Date) + "，" + msg.FromName + " 写道：\n" + quoteText(msg.Body),
+		body:           body,
+	}
+}
+
+func (a *app) openReply(msg *Message, all bool) {
+	c := a.prepareReply(msg, all)
+	if c == nil {
+		return
 	}
 	a.compose = c
 	a.showComposeWindow()
 }
 
-func (a *app) openForward(msg *Message) {
+func (a *app) prepareForward(msg *Message) *composeState {
 	if msg == nil {
-		return
+		return nil
 	}
 	acc := a.accountByID(msg.AccountID)
 	if acc == nil {
 		acc = a.activeAccountValue()
+	}
+	body := "\n\n---------- 转发邮件 ----------\n发件人：" + msg.FromName + " <" + msg.FromEmail + ">\n日期：" + formatFullTime(msg.Date) + "\n主题：" + msg.Subject + "\n\n" + msg.Body
+	if acc != nil {
+		body = applySignature(body, acc.Signature, "forward")
 	}
 	c := &composeState{
 		account:        acc,
@@ -108,10 +128,130 @@ func (a *app) openForward(msg *Message) {
 		mode:           "forward",
 		original:       msg,
 		subject:        forwardSubject(msg.Subject),
-		body:           "\n\n---------- 转发邮件 ----------\n发件人：" + msg.FromName + " <" + msg.FromEmail + ">\n日期：" + formatFullTime(msg.Date) + "\n主题：" + msg.Subject + "\n\n" + msg.Body,
+		body:           body,
+		attachments:    forwardAttachments(msg.Attachments),
 	}
 	a.compose = c
+	if msg.HasFiles && len(msg.Attachments) == 0 && msg.AccountID != "demo" {
+		srcAcc := a.accountByID(msg.AccountID)
+		if srcAcc == nil && msg.AccountID == "" {
+			srcAcc = acc
+		}
+		switch {
+		case srcAcc == nil:
+			c.attachmentErr = "找不到原邮件所属账户，无法自动加载附件"
+		case msg.UID == 0:
+			c.attachmentErr = "原邮件缺少服务器标识，无法自动加载附件"
+		default:
+			secret := a.secretForAccount(srcAcc)
+			if secret == "" {
+				c.attachmentErr = "账户凭据已失效，无法自动加载原邮件附件"
+			} else {
+				c.loadingAttachments = true
+				folder := a.folderFor(msg)
+				remoteFolder := a.remoteForFolder(folder)
+				go a.fetchForwardAttachments(c, srcAcc, secret, folder, remoteFolder, msg.UID)
+			}
+		}
+	}
+	return c
+}
+
+func (a *app) openForward(msg *Message) {
+	if a.prepareForward(msg) == nil {
+		return
+	}
 	a.showComposeWindow()
+}
+
+func (a *app) fetchForwardAttachments(co *composeState, acc *Account, secret, folder, remoteFolder string, uid uint32) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+	var fetched []mail.Attachment
+	var rawAtts []Attachment
+	if err == nil {
+		defer client.Close()
+		full, ferr := client.FetchMessage(ctx, remoteFolder, uid, false)
+		if ferr != nil {
+			err = ferr
+		} else {
+			out := fromMailMessage(acc.ID, full)
+			rawAtts = out.Attachments
+			fetched = forwardAttachments(out.Attachments)
+		}
+	}
+	a.update(func() {
+		if err == nil && len(rawAtts) > 0 {
+			a.applyAttachments(acc.ID, folder, uid, rawAtts)
+		}
+		if a.compose != co || co.finished {
+			return
+		}
+		co.loadingAttachments = false
+		if err != nil {
+			co.attachmentErr = "原邮件附件加载失败：" + connectionError(err)
+		} else {
+			co.attachmentErr = ""
+			if len(fetched) > 0 {
+				co.attachments = append(co.attachments, fetched...)
+			}
+		}
+		a.invalidateCompose()
+	})
+}
+
+// forwardAttachments keeps only non-inline attachments that have downloaded bytes.
+func forwardAttachments(atts []Attachment) []mail.Attachment {
+	var out []mail.Attachment
+	for _, att := range atts {
+		if att.Inline || len(att.Data) == 0 {
+			continue
+		}
+		size := att.Size
+		if size <= 0 {
+			size = len(att.Data)
+		}
+		out = append(out, mail.Attachment{
+			Filename:    att.Filename,
+			ContentType: att.ContentType,
+			ContentID:   att.ContentID,
+			Size:        size,
+			Data:        att.Data,
+		})
+	}
+	return out
+}
+
+// applySignature attaches an RFC 3676 signature ("-- \n") according to compose mode.
+func applySignature(body, signature, mode string) string {
+	sig := strings.ReplaceAll(signature, "\r\n", "\n")
+	sig = strings.Trim(sig, "\n")
+	if strings.TrimSpace(sig) == "" {
+		return body
+	}
+	sigBlock := "-- \n" + sig
+	if strings.HasPrefix(sig, "-- \n") {
+		sigBlock = sig
+	}
+	if mode == "reply" || mode == "forward" {
+		if idx := strings.Index(body, "\n\n"); idx >= 0 {
+			prefix := body[:idx]
+			rest := strings.TrimLeft(body[idx:], "\n")
+			if rest == "" {
+				return prefix + "\n\n" + sigBlock
+			}
+			return prefix + "\n\n" + sigBlock + "\n\n" + rest
+		}
+		if strings.TrimSpace(body) == "" {
+			return "\n\n" + sigBlock
+		}
+		return "\n\n" + sigBlock + "\n\n" + strings.TrimLeft(body, "\n")
+	}
+	if strings.TrimSpace(body) == "" {
+		return "\n\n" + sigBlock
+	}
+	return strings.TrimRight(body, "\n") + "\n\n" + sigBlock
 }
 
 func accountIDOf(acc *Account) string {
@@ -162,8 +302,8 @@ func (a *app) invalidateCompose() {
 }
 
 func (a *app) composeView(c *ui.Context) {
-	t := c.Theme()
-	c.SetTheme(aeTheme(c.Theme().Dark))
+	t := aeTheme(c.Theme().Dark)
+	c.SetTheme(t)
 	if a.compose == nil {
 		ui.Column(c).Fill().Center().Children(func() { ui.Text(c, "没有正在编辑的邮件") })
 		return
@@ -178,7 +318,7 @@ func (a *app) composeView(c *ui.Context) {
 			if co.err != "" {
 				ui.Text(c, co.err).FontSize(12).TextColor(t.Danger)
 			}
-			if ui.PrimaryButton(c, "发送").Disabled(co.sending).Clicked() {
+			if ui.PrimaryButton(c, "发送").Tooltip("发送 (Ctrl+Enter)").Disabled(co.sending).Clicked() {
 				a.sendCompose()
 			}
 			if ui.Button(c, "取消").Clicked() {
@@ -202,6 +342,7 @@ func (a *app) composeView(c *ui.Context) {
 				}
 				a.composeInput(c, "主题", &co.subject, "")
 				ui.TextArea(c, &co.body).Fill().MinHeight(320).FontSize(14).LineHeight(1.5).Placeholder("写点什么…")
+				totalBytes := composeAttachmentTotalBytes(co.attachments)
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if ui.Button(c, "").Label("添加附件").Tooltip("添加附件").Children(func() {
 						ui.Icon(c, icon("paperclip")).FontSize(14)
@@ -209,8 +350,11 @@ func (a *app) composeView(c *ui.Context) {
 					}).Clicked() {
 						a.addComposeAttachments()
 					}
-					ui.Text(c, fmt.Sprintf("%d 个附件", len(co.attachments))).FontSize(11.5).TextColor(t.TextMuted)
+					ui.Text(c, composeAttachmentSummary(co.attachments)).FontSize(11.5).TextColor(t.TextMuted)
 				})
+				if totalBytes > maxTotalAttachmentBytes {
+					ui.Text(c, "附件总大小已超过 25 MB，部分邮箱服务商可能会拒收").FontSize(12).TextColor(t.Warning)
+				}
 				for i, att := range co.attachments {
 					i := i
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
@@ -227,12 +371,22 @@ func (a *app) composeView(c *ui.Context) {
 						}
 					})
 				}
-				if co.original != nil && co.original.HasFiles && len(co.attachments) == 0 {
-					ui.Text(c, "原邮件附件还没有下载；打开原邮件里的附件后再转发，或在此手动添加").FontSize(12).TextColor(t.TextMuted)
+				if co.loadingAttachments {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+						spin.Rotate(spin.Loop("compose-attach-spin", time.Second, ui.Linear) * 360)
+						ui.Text(c, "正在加载原邮件附件…").FontSize(12).TextColor(t.TextMuted)
+					})
+				} else if co.attachmentErr != "" {
+					ui.Text(c, co.attachmentErr).FontSize(12).TextColor(t.Danger)
 				}
 			})
 		})
 	})
+
+	if !co.sending && !co.finished && c.Shortcut(ui.Cmd, ui.KeyEnter) && !c.ShortcutRepeated() {
+		a.sendCompose()
+	}
 }
 
 func (a *app) composeField(c *ui.Context, label, value string) {
@@ -290,7 +444,7 @@ func (a *app) addComposeAttachments() {
 			if err != nil || info.IsDir() {
 				continue
 			}
-			if info.Size() > 25*1024*1024 {
+			if info.Size() > maxTotalAttachmentBytes {
 				skipped = append(skipped, filepath.Base(path)+" 超过 25 MB")
 				continue
 			}
@@ -326,6 +480,27 @@ func (a *app) addComposeAttachments() {
 	}()
 }
 
+func composeAttachmentTotalBytes(atts []mail.Attachment) int {
+	total := 0
+	for _, att := range atts {
+		size := att.Size
+		if size <= 0 {
+			size = len(att.Data)
+		}
+		if size > 0 {
+			total += size
+		}
+	}
+	return total
+}
+
+func composeAttachmentSummary(atts []mail.Attachment) string {
+	if len(atts) == 0 {
+		return "0 个附件"
+	}
+	return fmt.Sprintf("%d 个附件 · %s", len(atts), formatBytes(composeAttachmentTotalBytes(atts)))
+}
+
 func formatBytes(n int) string {
 	if n < 1024 {
 		return fmt.Sprintf("%d B", n)
@@ -337,7 +512,7 @@ func formatBytes(n int) string {
 }
 
 func (a *app) sendCompose() {
-	if a.compose == nil {
+	if a.compose == nil || a.compose.sending || a.compose.finished {
 		return
 	}
 	co := a.compose
@@ -386,7 +561,7 @@ func (a *app) sendCompose() {
 		a.invalidateCompose()
 		go func() {
 			time.Sleep(500 * time.Millisecond)
-			a.win.Update(func() {
+			a.update(func() {
 				a.closeCompose()
 				a.status = "已发送（演示）"
 			})
@@ -446,7 +621,7 @@ func (a *app) sendCompose() {
 		if err != nil {
 			var partial *mail.PartialError
 			if errorsAs(err, &partial) && partial.Sent {
-				a.win.Update(func() {
+				a.update(func() {
 					co.sending = false
 					co.finished = true
 					a.deleteDraft(co.draftID)
@@ -457,7 +632,7 @@ func (a *app) sendCompose() {
 			}
 			if isTransientSendError(err) && a.store != nil {
 				if qerr := a.enqueueOutbox(acc, out); qerr == nil {
-					a.win.Update(func() {
+					a.update(func() {
 						co.sending = false
 						co.finished = true
 						a.deleteDraft(co.draftID)
@@ -468,14 +643,14 @@ func (a *app) sendCompose() {
 					return
 				}
 			}
-			a.win.Update(func() {
+			a.update(func() {
 				co.sending = false
 				co.err = connectionError(err)
 				a.invalidateCompose()
 			})
 			return
 		}
-		a.win.Update(func() {
+		a.update(func() {
 			co.sending = false
 			co.finished = true
 			a.deleteDraft(co.draftID)

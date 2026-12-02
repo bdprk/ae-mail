@@ -77,6 +77,16 @@ type OutboxItem struct {
 	CreatedAt       time.Time
 }
 
+// SnoozeItem records a message hidden from the inbox until WakeAt.
+type SnoozeItem struct {
+	AccountID string
+	Folder    string
+	UID       uint32
+	MessageID string
+	WakeAt    time.Time
+	CreatedAt time.Time
+}
+
 // Open opens or creates the cache in dir, creating the directory.
 func Open(ctx context.Context, dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -206,6 +216,16 @@ func (s *Store) migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS outbox_due
 			ON outbox (next_attempt)`,
+		`CREATE TABLE IF NOT EXISTS snoozed (
+			account_id TEXT NOT NULL,
+			folder TEXT NOT NULL,
+			uid INTEGER NOT NULL,
+			message_id TEXT NOT NULL,
+			wake_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (account_id, folder, uid)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_snoozed_wake ON snoozed(wake_at)`,
 	}
 	for _, statement := range schema {
 		if _, err := s.db.Execute(ctx, statement); err != nil {
@@ -454,6 +474,7 @@ func (s *Store) DeleteAccount(ctx context.Context, accountID string) error {
 		`DELETE FROM folders WHERE account_id = ?`,
 		`DELETE FROM drafts WHERE account_id = ?`,
 		`DELETE FROM outbox WHERE account_id = ?`,
+		`DELETE FROM snoozed WHERE account_id = ?`,
 	} {
 		if _, err := s.db.Execute(ctx, statement, accountID); err != nil {
 			return fmt.Errorf("store: delete account: %w", err)
@@ -690,6 +711,90 @@ func (s *Store) OutboxDir(id string) (string, error) {
 		return "", fmt.Errorf("store: create outbox directory: %w", err)
 	}
 	return dir, nil
+}
+
+// ---------------------------------------------------------------------------
+// Snoozed
+
+// SnoozeMessage records or updates a snooze reminder for a message.
+func (s *Store) SnoozeMessage(ctx context.Context, item SnoozeItem) error {
+	if strings.TrimSpace(item.AccountID) == "" {
+		return errors.New("store: snooze item has no account ID")
+	}
+	created := item.CreatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	wake := item.WakeAt
+	if wake.IsZero() {
+		wake = created
+	}
+	_, err := s.db.Execute(ctx, `INSERT INTO snoozed (
+			account_id, folder, uid, message_id, wake_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (account_id, folder, uid) DO UPDATE SET
+			message_id = excluded.message_id,
+			wake_at = excluded.wake_at,
+			created_at = excluded.created_at`,
+		item.AccountID, item.Folder, int64(item.UID), item.MessageID,
+		wake.Unix(), created.Unix())
+	if err != nil {
+		return fmt.Errorf("store: snooze message: %w", err)
+	}
+	return nil
+}
+
+// UnsnoozeMessage removes a snooze reminder for a message.
+func (s *Store) UnsnoozeMessage(ctx context.Context, accountID, folder string, uid uint32) error {
+	if _, err := s.db.Execute(ctx, `DELETE FROM snoozed
+		WHERE account_id = ? AND folder = ? AND uid = ?`,
+		accountID, folder, int64(uid)); err != nil {
+		return fmt.Errorf("store: unsnooze message: %w", err)
+	}
+	return nil
+}
+
+// ListSnoozed returns snoozed messages for accountID, or all accounts when
+// accountID is empty, ordered earliest wake time first.
+func (s *Store) ListSnoozed(ctx context.Context, accountID string) ([]SnoozeItem, error) {
+	rows, err := s.db.Query(ctx, `SELECT account_id, folder, uid, message_id, wake_at, created_at
+		FROM snoozed
+		WHERE (? = '' OR account_id = ?)
+		ORDER BY wake_at ASC, created_at ASC`, accountID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list snoozed: %w", err)
+	}
+	return scanSnoozeItems(rows), nil
+}
+
+// DueSnoozed returns snoozed messages whose wake_at is at or before now.
+func (s *Store) DueSnoozed(ctx context.Context, now time.Time) ([]SnoozeItem, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rows, err := s.db.Query(ctx, `SELECT account_id, folder, uid, message_id, wake_at, created_at
+		FROM snoozed
+		WHERE wake_at <= ?
+		ORDER BY wake_at ASC, created_at ASC`, now.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: due snoozed: %w", err)
+	}
+	return scanSnoozeItems(rows), nil
+}
+
+func scanSnoozeItems(rows sqlite.Rows) []SnoozeItem {
+	out := make([]SnoozeItem, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		out = append(out, SnoozeItem{
+			AccountID: asText(at(row, 0)),
+			Folder:    asText(at(row, 1)),
+			UID:       uint32(number(at(row, 2))),
+			MessageID: asText(at(row, 3)),
+			WakeAt:    unixTime(number(at(row, 4))),
+			CreatedAt: unixTime(number(at(row, 5))),
+		})
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

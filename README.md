@@ -73,15 +73,39 @@ committed to the source tree.
 
 ## Sign-in
 
-The sign-in page asks for two things: the mailbox address and the password
-(or provider authorization code). There is no provider picker and no prefilled
-address. Server settings are discovered in the background and used directly;
-only a failed discovery opens the manual IMAP/SMTP form.
+The sign-in page asks for the mailbox address and the password (or provider
+authorization code). There is no provider picker and no prefilled address.
+Server settings are discovered in the background through the same chain
+Thunderbird uses: provider presets, the domain's autoconfig and well-known
+files, the Thunderbird ISPDB, MX records, DNS SRV records, and finally common
+host names. A failed discovery opens the manual IMAP/SMTP form with the reason.
 
-Gmail and Outlook accounts that require OAuth cannot use the current sign-in
-page. Gmail users should create an app password from a Google Account with
-2-Step Verification and enter it as the password. The OAuth client code remains
-in the repository for a future opt-in, but no OAuth button is shown in the UI.
+Login also follows Thunderbird's fallback strategy. For each discovered server
+it tries the full address and its local part as the username, the IMAP LOGIN
+command, the SASL mechanisms the server advertises (PLAIN, LOGIN, CRAM-MD5),
+and the paired implicit-TLS/STARTTLS port (993 <-> 143, 465 <-> 587 for SMTP).
+Attempts are classified: a wrong password stops at once, a mechanism mismatch
+moves on to another mechanism, and a locked or rate-limited account stops the
+search. The settings that actually worked are saved back to the account.
+
+Failures show provider-specific guidance instead of a generic "login failed":
+Gmail app passwords, Outlook/Microsoft 365 OAuth, QQ/163/126 authorization
+codes, Alibaba and Exmail admin switches, and the 163 IMAP `ID` requirement.
+The error banner can reopen the account in a "sign in again" view, so a changed
+password or authorization code does not require deleting the account.
+
+Gmail and Outlook default to account authorization, like Thunderbird. Outlook
+has no password field because Microsoft retired basic authentication; Gmail
+keeps an application-password fallback behind "改用应用专用密码". If no OAuth
+client is configured, the sign-in page opens a one-time inline card for the
+Google or Microsoft client ID and links to the console. The client ID is stored
+in `accounts.json`; the Google client secret is stored there too, so use a
+desktop OAuth client whose secret is not treated as confidential.
+
+Thunderbird ships its own OAuth client IDs registered with Google and
+Microsoft. AE Mail cannot reuse another application's IDs, so it asks for the
+user's own desktop client once and then follows the same browser authorization
+flow.
 
 ## Provider notes
 
@@ -95,15 +119,29 @@ in the repository for a future opt-in, but no OAuth button is shown in the UI.
   password itself is not accepted for IMAP.
 - 163 / 126 / yeah.net: use the client authorization code. AE Mail sends the
   IMAP `ID` command after login, which NetEase requires to avoid
-  `Unsafe Login`.
+  `Unsafe Login`. VIP mailboxes (`vip.163.com`, `vip.126.com`) use
+  `imap.vip.163.com` / `imap.vip.126.com`, not the free-mail hosts.
+- Zoho Mail: `imap.zoho.com` globally, `imap.zoho.com.cn` in China,
+  `imap.zoho.eu` in Europe, and `imappro.zoho.com` for paid organization
+  accounts on a custom domain.
+- Yahoo! JAPAN (`yahoo.co.jp`) uses `imap.mail.yahoo.co.jp`; it is a different
+  service from the global Yahoo hosts.
 - iCloud, Yahoo, and Fastmail: use an app-specific password.
+- Alibaba Mail: personal accounts use `imap.aliyun.com`; enterprise accounts use
+  `imap.qiye.aliyun.com` and must have IMAP/SMTP enabled by the administrator.
+  Third-party clients are disabled by default for many Alibaba accounts.
+- Exmail (Tencent): `imap.exmail.qq.com`; the administrator must enable IMAP/SMTP
+  for the organization.
 
 ## Data and privacy
 
 - Account configuration is stored in `accounts.json` in the app's user-data
   directory. Passwords and authorization codes are stored in the Windows
   Credential Manager through `mygo.Secrets`; OAuth refresh tokens are stored
-  there too. OAuth access tokens stay in memory.
+  there too. OAuth access tokens stay in memory. OAuth client IDs and the
+  Google client secret are stored in `accounts.json` (user-only permissions) so
+  the app can start the browser flow; use a desktop OAuth client whose secret
+  is not treated as confidential.
 - Mail is cached in `cache\ae-mail.db` (SQLite, FTS5 index) for offline reading
   and search. Drafts and queued outgoing mail live in `cache\drafts` and
   `cache\outbox`.
@@ -124,8 +162,9 @@ in the repository for a future opt-in, but no OAuth button is shown in the UI.
 - Search covers the local cache (FTS5), not the full server mailbox.
 - Conversation threads cover cached messages; server-side filters are not
   implemented.
-- Gmail OAuth needs client IDs plus Google verification for public use; Gmail
-  app passwords work today.
+- Gmail OAuth needs client IDs plus Google verification for public use;
+  Outlook.com personal accounts require OAuth and a Microsoft client ID.
+  Gmail app passwords work without either.
 
 ## Project layout
 
@@ -142,7 +181,7 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.11 is a working native client: one-step account sign-in, automatic
+AE Mail 1.1.1 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, conversation view, quick
 reply, a full-width reader header, rich native reading with automatic remote
 images, drafting, outbox delivery, SMTP sending, attachments when composing,
