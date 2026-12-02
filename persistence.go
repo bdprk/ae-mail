@@ -10,9 +10,10 @@ import (
 )
 
 type savedState struct {
-	ActiveAccount string    `json:"active_account"`
-	ThemeMode     int       `json:"theme_mode"`
-	Accounts      []Account `json:"accounts"`
+	ActiveAccount  string    `json:"active_account"`
+	ThemeMode      int       `json:"theme_mode"`
+	Accounts       []Account `json:"accounts"`
+	AutoLoadImages *bool     `json:"auto_load_images,omitempty"`
 }
 
 func (a *app) statePath() string {
@@ -40,6 +41,9 @@ func (a *app) loadState() {
 	// even when every account has been removed and onboarding is shown.
 	a.themeMode = saved.ThemeMode
 	a.applyTheme()
+	if saved.AutoLoadImages != nil {
+		a.autoLoadImages = *saved.AutoLoadImages
+	}
 	if len(saved.Accounts) == 0 {
 		return
 	}
@@ -81,7 +85,12 @@ func (a *app) saveState() {
 	if path == "" {
 		return
 	}
-	data, err := json.MarshalIndent(savedState{ActiveAccount: a.activeAccount, ThemeMode: a.themeMode, Accounts: a.accounts}, "", "  ")
+	data, err := json.MarshalIndent(savedState{
+		ActiveAccount:  a.activeAccount,
+		ThemeMode:      a.themeMode,
+		Accounts:       a.accounts,
+		AutoLoadImages: &a.autoLoadImages,
+	}, "", "  ")
 	if err != nil {
 		return
 	}

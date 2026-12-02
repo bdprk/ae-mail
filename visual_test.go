@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"image/png"
 	"os"
@@ -90,8 +91,18 @@ func TestScreenshots(t *testing.T) {
 	}}
 	a.selected = 0
 	a.richBody = true
+	a.autoLoadImages = false
 	tt = ui.NewTester(a.view, 900, 600)
 	saveTester(t, tt, dir+"/remote-image.png")
+
+	a.autoLoadImages = true
+	a.remoteHTML["remote"] = `<div>Note: This invitation was intended for <b>admin@bdprk.com</b>. If you were not expecting this invitation, you can ignore this email.</div>
+<img alt="GitHub home" src="data:image/png;base64,` + base64.StdEncoding.EncodeToString(logoPNG) + `" width="64" height="64">
+<p>If you were not expecting this invitation, you can ignore this email.</p>
+<p>Getting a 404 error? Make sure you're signed in.</p>`
+	a.remoteImages["remote"] = true
+	tt = ui.NewTester(a.view, 900, 600)
+	saveTester(t, tt, dir+"/remote-image-loaded.png")
 
 	a.accounts = nil
 	a.activeAccount = ""

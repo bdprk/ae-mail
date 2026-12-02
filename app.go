@@ -65,6 +65,8 @@ type app struct {
 	remoteImages       map[string]bool
 	remoteHTML         map[string]string
 	loadingRemote      map[string]bool
+	remoteFailed       map[string]bool
+	autoLoadImages     bool
 	quickReply         string
 	quickReplyFor      string
 	quickReplyBusy     bool
@@ -112,6 +114,8 @@ func newApp() *app {
 		remoteImages:       map[string]bool{},
 		remoteHTML:         map[string]string{},
 		loadingRemote:      map[string]bool{},
+		remoteFailed:       map[string]bool{},
+		autoLoadImages:     true,
 	}
 	a.list.Selected = &a.selected
 	a.list.Selection = &a.selectedIDs

@@ -42,7 +42,8 @@ every day."
 - Native MyGo UI, no Chromium, low memory.
 - Thunderbird-style discovery, including self-hosted domains.
 - Local SQLite cache and offline reading.
-- Rich HTML reading with inline images and privacy-gated remote images.
+- Rich HTML reading with inline images and remote images that load by default,
+  with a Settings opt-out.
 - Attachments that open and save.
 - Bulk actions, keyboard shortcuts, undo send.
 - No telemetry, no server, credentials in Windows Credential Manager.
@@ -84,7 +85,8 @@ menu. That is a refinement, not a missing foundation.
 
 - A visible "why did sync fail" explanation with one retry, not a raw IMAP
   error.
-- Per-sender remote-image consent, remembered locally.
+- Per-sender image preference, remembered locally, for users who turn
+  automatic remote images off.
 - A real empty state for every folder and search.
 - A shortcut reference that is reachable from the keyboard and from Settings.
 - A calm, consistent motion vocabulary: 150 ms for color/opacity, 200–250 ms
@@ -99,8 +101,8 @@ menu. That is a refinement, not a missing foundation.
    short window, not blocked by a dialog.
 3. **Keyboard first, mouse optional.** J/K, C, R, A, F, E, S, / should cover
    the daily loop.
-4. **Local by default.** No server, no telemetry, no remote content without
-   consent.
+4. **Local by default.** No server, no telemetry, no script execution; remote
+   images load by default but can be disabled.
 5. **Native over web.** No embedded browser for mail; HTML is parsed into
    native rich text.
 6. **Quiet visual language.** Warm paper surfaces, one accent, strong
@@ -118,7 +120,7 @@ menu. That is a refinement, not a missing foundation.
 ## Recommended next release
 
 1. Snooze and send later, both local-first.
-2. Per-sender remote image consent.
+2. Per-sender image preference for users who disable automatic images.
 3. Collapsed earlier messages in the conversation reading pane.
 4. Search operators and saved searches.
 5. A final logo/icon and motion pass.

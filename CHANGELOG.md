@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.11
+
+- Remote images now load automatically when a message opens, so HTML mail
+  shows its pictures without an extra click. A Settings switch,
+  "自动显示图片", turns automatic loading off for users who prefer to opt in
+  per message.
+- While images are loading, the reader shows a quiet progress strip; a failed
+  load shows a retry action instead of the global error banner. The preference
+  is stored in `accounts.json`.
+- Added a local HTTP test that verifies image URLs are replaced with data URIs
+  and an integration test that verifies automatic loading runs on open.
+
 ## 1.0.10
 
 - Fixed a remote-image bug where blocking an `<img>` with a remote URL left its

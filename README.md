@@ -24,7 +24,8 @@ the user's mail provider.
   loading. The reader gives the subject the full width, keeps sender and date
   on their own row, and places reply/archive actions underneath. HTML mail is
   rendered as native rich text with headings, lists, links, and inline images;
-  remote images load only after an explicit click.
+  remote images load automatically by default and can be turned off in
+  Settings.
 - Received attachments can be opened in the default app or saved to disk;
   inline images are shown in place.
 - A local SQLite cache with FTS5 search, so folders and recent mail open
@@ -114,11 +115,13 @@ in the repository for a future opt-in, but no OAuth button is shown in the UI.
 
 ## Known limits
 
-- Forwarding does not carry the original attachments automatically yet.
-- Remote images are fetched only after the user chooses "显示图片"; there is
-  still no WebView2 and no script execution.
+- Forwarding carries attachments whose bytes have already been downloaded; a
+  cached message may need its attachments opened once first.
+- Remote images load automatically by default (use Settings to require a
+  click); there is still no WebView2 and no script execution.
 - Search covers the local cache (FTS5), not the full server mailbox.
-- Conversation threading and server-side filters are not implemented.
+- Conversation threads cover cached messages; server-side filters are not
+  implemented.
 - Gmail OAuth needs client IDs plus Google verification for public use; Gmail
   app passwords work today.
 
@@ -137,11 +140,12 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.10 is a working native client: one-step account sign-in, automatic
+AE Mail 1.0.11 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, conversation view, quick
-reply, a full-width reader header, rich native reading, drafting, outbox
-delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
-installer, and signed in-app updates from GitHub Releases are in place.
+reply, a full-width reader header, rich native reading with automatic remote
+images, drafting, outbox delivery, SMTP sending, attachments when composing,
+unified inbox, the NSIS installer, and signed in-app updates from GitHub
+Releases are in place.
 Downloads and the update feed live at https://github.com/bdprk/ae-mail.
 
 The installer is not signed with a publicly trusted code-signing certificate

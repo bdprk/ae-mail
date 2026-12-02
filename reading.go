@@ -60,6 +60,11 @@ func (a *app) readingView(c *ui.Context) {
 			a.quickReplyErr = ""
 			a.quickReplyFor = msg.ID
 		}
+		if a.richBody && a.autoLoadImages && !isDraftMessage(*msg) &&
+			hasRemoteImages(msg.HTML) && !a.remoteImages[msg.ID] &&
+			!a.loadingRemote[msg.ID] && !a.remoteFailed[msg.ID] {
+			a.loadRemoteImages(msg)
+		}
 		if !isDraftMessage(*msg) {
 			// Mark read once per selection: marking a message unread again must
 			// not be undone by the next frame.
@@ -449,12 +454,21 @@ func (a *app) remoteImageBanner(c *ui.Context, msg *Message) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
 		ui.Icon(c, icon("eye")).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, "远程图片已阻止").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
 		if a.loadingRemote[msg.ID] {
+			ui.Text(c, "正在加载远程图片…").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
 			spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
 			spin.Rotate(spin.Loop("remote-spin", time.Second, ui.Linear) * 360)
-			ui.Text(c, "正在加载图片…").FontSize(11.5).TextColor(t.TextMuted)
-		} else if ui.Button(c, "显示图片").FontSize(11.5).Clicked() {
+			return
+		}
+		if a.remoteFailed[msg.ID] {
+			ui.Text(c, "远程图片未能加载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+			if ui.Button(c, "重试").FontSize(11.5).Clicked() {
+				a.loadRemoteImages(msg)
+			}
+			return
+		}
+		ui.Text(c, "远程图片已阻止").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+		if ui.Button(c, "显示图片").FontSize(11.5).Clicked() {
 			a.loadRemoteImages(msg)
 		}
 	})
@@ -464,12 +478,13 @@ func (a *app) loadRemoteImages(msg *Message) {
 	if msg == nil || a.loadingRemote[msg.ID] {
 		return
 	}
+	delete(a.remoteFailed, msg.ID)
 	a.loadingRemote[msg.ID] = true
 	a.refresh()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		html := msg.HTML
+		html := inlineCIDImages(msg.HTML, msg.Attachments)
 		if cached := a.remoteHTML[msg.ID]; cached != "" {
 			html = cached
 		}
@@ -477,11 +492,13 @@ func (a *app) loadRemoteImages(msg *Message) {
 		a.update(func() {
 			delete(a.loadingRemote, msg.ID)
 			if any {
+				delete(a.remoteFailed, msg.ID)
 				a.remoteHTML[msg.ID] = loaded
 				a.remoteImages[msg.ID] = true
 				a.status = "已显示远程图片"
 			} else {
-				a.err = "远程图片加载失败"
+				a.remoteFailed[msg.ID] = true
+				a.status = "远程图片加载失败"
 			}
 			a.refresh()
 		})

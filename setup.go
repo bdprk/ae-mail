@@ -628,6 +628,14 @@ func (a *app) settingsView(c *ui.Context) {
 						a.refresh()
 					}
 				})
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "自动显示图片").FontSize(12)
+					ui.Text(c, "加载邮件中的远程图片；关闭后只在你点击时加载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+					if ui.Switch(c, &a.autoLoadImages).Changed() {
+						a.saveState()
+						a.refresh()
+					}
+				})
 			})
 		})
 		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
