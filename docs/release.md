@@ -47,14 +47,15 @@ gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 - 签名状态：未做 Windows Authenticode 签名（NotSigned）；`SHA256SUMS` 另有 Ed25519 签名 `SHA256SUMS.sig`，公钥为 `mygo-update.pub`。
 - 发布页：https://github.com/bdprk/ae-mail-releases/releases/tag/v1.0.4
 - 已实测：1.0.1 → 1.0.2 应用内检查更新、下载增量包、校验签名、替换安装并自动重启。
-- 1.0.3 已生成 1.0.2 → 1.0.3 增量包；更新链路与 1.0.2 相同，尚未在 1.0.2 上重复点击验证。
+- 1.0.3 / 1.0.4 已在 `bdprk/ae-mail-releases` 重新发布；1.0.4 已生成 1.0.3 → 1.0.4 增量包（16,549 字节）。
+- 1.0.2 → 1.0.3 的旧资产未迁移，未做应用内验证。
 
 ## 3. 代码签名
 
 `scripts\sign-release.ps1` 会签名 exe 与安装包、校验签名并重写 `.sha256`：
 
 ```powershell
-.\scripts\sign-release.ps1 -Thumbprint <证书指纹> -Version 1.0.3
+.\scripts\sign-release.ps1 -Thumbprint <证书指纹> -Version 1.0.4
 ```
 
 证书必须在 `Cert:\CurrentUser\My` 中，带 Code Signing EKU 和私钥。公开分发需要 CA 签发的 OV/EV 证书或 Azure Trusted Signing；自签名证书只能验证签名流程，不能消除 SmartScreen 警告。签名后重新上传安装包并更新发布页的 SHA-256。
@@ -79,7 +80,6 @@ gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 - [x] 安装包静默安装、启动、单实例、静默卸载
 - [x] 1.0.0 → 1.0.1 应用内增量更新与自动重启
 - [x] 1.0.1 → 1.0.2 应用内增量更新与自动重启
-- [ ] 1.0.2 → 1.0.3 应用内增量更新与自动重启
 - [ ] 1.0.3 → 1.0.4 应用内增量更新与自动重启
 - [x] 隐私政策填写运营者与联系渠道，并发布到仓库
 - [ ] 安装包与可执行文件使用公开信任的证书签名（等待证书）
