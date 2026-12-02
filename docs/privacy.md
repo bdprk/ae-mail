@@ -49,4 +49,5 @@ AE Mail（以下简称“本应用”）是一款 Windows 桌面邮件客户端�
 
 运营者：AE Mail 项目组（独立开发者项目）
 
-联系邮箱：通过项目发布页的 Issues 反馈：https://github.com/trevv731-hue/ae-mail/issues 。如需私下沟通，请在 Issue 中说明并留下可用的联系渠道。
+联系邮箱：通过项目发布页的 Issues 反馈：https://github.com/bdprk/ae-mail-releases/issues 。如需私下沟通，请在 Issue 中说明并留下可用的联系渠道。
+

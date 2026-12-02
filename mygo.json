@@ -1,13 +1,13 @@
 {
   "name": "AE Mail",
   "identifier": "com.aemail.desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "publisher": "AE Mail",
   "copyright": "© 2026 AE Mail",
   "out": "build",
   "updates": {
     "publicKey": "bZnk1nP6Y2fbq2fJ32xEPrdBCYF/yDupQpNSsA2kVl8=",
-    "github": "trevv731-hue/ae-mail",
+    "github": "bdprk/ae-mail-releases",
     "tagPrefix": "v",
     "deltas": 1,
     "changelog": "CHANGELOG.md"

@@ -2,7 +2,7 @@
 
 本文是 Windows 公开分发清单。产品本身不含账户或邮件数据；测试账户只存在于开发机的 `%APPDATA%\AE Mail`。
 
-源码与产物分开存放：源码仓库是 `bdprk/ae-mail`，构建产物、安装包与更新源仓库是 `trevv731-hue/ae-mail`。`build/` 不进入源码版本库。
+源码与产物分开存放：源码仓库是 `bdprk/ae-mail`，构建产物、安装包与更新源仓库是 `bdprk/ae-mail-releases`。`build/` 不进入源码版本库。
 
 ## 1. 版本与元数据
 
@@ -10,7 +10,7 @@
 
 - `name`：AE Mail
 - `identifier`：com.aemail.desktop
-- `version`：每次发布递增（当前 1.0.3）
+- `version`：每次发布递增（当前 1.0.4）
 - `publisher` / `copyright`：安装包在“设置 > 应用”里显示的发布者与版权
 - `icon`：默认读取 `resources/icon.png`（1024×1024）
 - `updates`：GitHub Releases 更新源、Ed25519 公钥、`CHANGELOG.md`
@@ -29,7 +29,7 @@ go tool mygo build -upload
 `-upload` 会创建 `v<version>` 草稿发布，上传安装包、完整更新包、增量包、`update-windows-amd64.json` 与 `SHA256SUMS`。检查后发布：
 
 ```powershell
-gh release edit v1.0.3 --repo trevv731-hue/ae-mail --draft=false
+gh release edit v1.0.4 --repo bdprk/ae-mail-releases --draft=false
 ```
 
 产物：
@@ -40,12 +40,12 @@ gh release edit v1.0.3 --repo trevv731-hue/ae-mail --draft=false
 - `build\windows-amd64\ae-mail-<old>-to-<new>-windows-amd64.delta`（增量包）
 - `build\windows-amd64\update-windows-amd64.json`（签名清单）
 
-当前 1.0.3 构建：
+当前 1.0.4 构建：
 
-- 安装包：6,215,540 字节
-- SHA-256：`8F681EAD17E882E7AFE9B4EDF12B2F6A62B1130F11D5E727DAC8E82F4AD51C73`
+- 安装包：6,217,203 字节
+- SHA-256：`2766F9D81BFA89EF00956DD736D51C79AD5569A46ACE88498A02AA383F41795D`
 - 签名状态：未做 Windows Authenticode 签名（NotSigned）；`SHA256SUMS` 另有 Ed25519 签名 `SHA256SUMS.sig`，公钥为 `mygo-update.pub`。
-- 发布页：https://github.com/trevv731-hue/ae-mail/releases/tag/v1.0.3
+- 发布页：https://github.com/bdprk/ae-mail-releases/releases/tag/v1.0.4
 - 已实测：1.0.1 → 1.0.2 应用内检查更新、下载增量包、校验签名、替换安装并自动重启。
 - 1.0.3 已生成 1.0.2 → 1.0.3 增量包；更新链路与 1.0.2 相同，尚未在 1.0.2 上重复点击验证。
 
@@ -67,7 +67,7 @@ gh release edit v1.0.3 --repo trevv731-hue/ae-mail --draft=false
 
 1. `go tool mygo keygen` 生成密钥对；公钥写入 `updates.publicKey`，私钥只放在构建环境和密码管理器中。
 2. `go tool mygo build -upload` 生成并上传签名更新包与 `update-windows-amd64.json`。
-3. 应用内“设置 > 关于 > 检查更新”读取 `https://github.com/trevv731-hue/ae-mail/releases/latest/download/update-windows-amd64.json`；发现新版本后显示“下载并安装”，下载时优先使用增量包，安装前校验 Ed25519 签名，完成后自动重启。
+3. 应用内“设置 > 关于 > 检查更新”读取 `https://github.com/bdprk/ae-mail-releases/releases/latest/download/update-windows-amd64.json`；发现新版本后显示“下载并安装”，下载时优先使用增量包，安装前校验 Ed25519 签名，完成后自动重启。
 
 密钥丢失会导致已安装的客户端无法接受后续更新；备份 `mygo-update.key`。
 
@@ -80,5 +80,8 @@ gh release edit v1.0.3 --repo trevv731-hue/ae-mail --draft=false
 - [x] 1.0.0 → 1.0.1 应用内增量更新与自动重启
 - [x] 1.0.1 → 1.0.2 应用内增量更新与自动重启
 - [ ] 1.0.2 → 1.0.3 应用内增量更新与自动重启
+- [ ] 1.0.3 → 1.0.4 应用内增量更新与自动重启
 - [x] 隐私政策填写运营者与联系渠道，并发布到仓库
 - [ ] 安装包与可执行文件使用公开信任的证书签名（等待证书）
+
+

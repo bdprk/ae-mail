@@ -50,8 +50,7 @@ out of the app because AE Mail never renders mail in a browser engine.
 
 Build products stay under `build/` and are not tracked. Source code lives at
 `github.com/bdprk/ae-mail`; installers, delta packages, and the signed update
-feed are published separately at
-`github.com/trevv731-hue/ae-mail/releases`.
+feed are published separately at `github.com/bdprk/ae-mail-releases`.
 
 ## Sign-in
 
@@ -123,11 +122,11 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.3 is a working native client: one-step account sign-in, automatic
+AE Mail 1.0.4 is a working native client: one-step account sign-in, automatic
 server discovery, IMAP sync, local cache and search, reading, drafting, outbox
 delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
 installer, and signed in-app updates from GitHub Releases are in place. Downloads
-and the update feed live at https://github.com/trevv731-hue/ae-mail/releases.
+and the update feed live at https://github.com/bdprk/ae-mail-releases.
 
 The installer is not signed with a publicly trusted code-signing certificate
 yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on
