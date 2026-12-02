@@ -55,6 +55,11 @@ func (a *app) readingView(c *ui.Context) {
 		} else {
 			a.threadFocusID = ""
 		}
+		if a.quickReplyFor != msg.ID {
+			a.quickReply = ""
+			a.quickReplyErr = ""
+			a.quickReplyFor = msg.ID
+		}
 		if !isDraftMessage(*msg) {
 			// Mark read once per selection: marking a message unread again must
 			// not be undone by the next frame.
@@ -97,7 +102,7 @@ func (a *app) readingView(c *ui.Context) {
 			// message is opened. The attachments bar shows the progress.
 			a.ensureAttachments(msg)
 		}
-		body := ui.Column(c).Fill().Children(func() {
+		body := ui.Column(c).Grow(1).Children(func() {
 			if a.richBody && strings.TrimSpace(msg.HTML) != "" && !isDraftMessage(*msg) {
 				a.richBodyView(c, msg)
 			} else {
@@ -108,7 +113,134 @@ func (a *app) readingView(c *ui.Context) {
 			}
 		})
 		body.Opacity(body.AnimateTo("read-body-"+msg.ID, 1, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true}))
+		if !isDraftMessage(*msg) {
+			a.quickReplyBar(c, msg)
+		}
 	})
+}
+
+// quickReplyBar is the one-line reply composer at the bottom of the reader.
+// Enter sends; the full compose window is still one toolbar click away.
+func (a *app) quickReplyBar(c *ui.Context, msg *Message) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Padding(10, 24, 12, 24).Gap(5).
+		Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if a.quickReplyErr != "" {
+			ui.Text(c, a.quickReplyErr).FontSize(11.5).TextColor(t.Danger).Wrap()
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			input := ui.TextInput(c, &a.quickReply).Grow(1).
+				Placeholder("快速回复 " + msg.FromName + "…").FontSize(13)
+			if input.Submitted() {
+				a.sendQuickReply(msg)
+			}
+			label := "发送"
+			if a.quickReplyBusy {
+				label = "发送中…"
+			}
+			send := ui.PrimaryButton(c, label).
+				Disabled(a.quickReplyBusy || strings.TrimSpace(a.quickReply) == "")
+			if send.Clicked() {
+				a.sendQuickReply(msg)
+			}
+		})
+	})
+}
+
+// quickReplyOutgoing builds the reply headers and body without touching the
+// compose window. It keeps the whole References chain so the reply lands in
+// the same conversation in other clients too.
+func quickReplyOutgoing(acc *Account, msg *Message, text string) mail.Outgoing {
+	out := mail.Outgoing{
+		From:    mail.Address{Name: acc.Name, Email: acc.Email},
+		To:      []mail.Address{{Name: msg.FromName, Email: msg.FromEmail}},
+		Subject: replySubject(msg.Subject),
+		Text:    text,
+		HTML:    textToHTML(text),
+	}
+	if id := msg.MessageID(); id != "" {
+		out.InReplyTo = []string{id}
+		seen := map[string]bool{}
+		for _, ref := range append(append([]string(nil), msg.References...), id) {
+			ref = strings.Trim(strings.TrimSpace(ref), "<>")
+			if ref == "" || seen[strings.ToLower(ref)] {
+				continue
+			}
+			seen[strings.ToLower(ref)] = true
+			out.References = append(out.References, ref)
+		}
+	}
+	return out
+}
+
+func (a *app) sendQuickReply(msg *Message) {
+	text := strings.TrimSpace(a.quickReply)
+	if text == "" || a.quickReplyBusy {
+		return
+	}
+	acc := a.accountByID(msg.AccountID)
+	if acc == nil {
+		acc = a.activeAccountValue()
+	}
+	if acc == nil {
+		a.quickReplyErr = "没有可用的发件账户"
+		a.refresh()
+		return
+	}
+	if _, err := parseAddresses(msg.FromEmail); err != nil {
+		a.quickReplyErr = "收件人地址不正确：" + err.Error()
+		a.refresh()
+		return
+	}
+	out := quickReplyOutgoing(acc, msg, text)
+	if acc.ID == "demo" {
+		a.quickReply = ""
+		a.quickReplyErr = ""
+		a.quickReplyBusy = true
+		a.status = "已发送（演示）"
+		a.refresh()
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			a.update(func() {
+				a.quickReplyBusy = false
+				a.refresh()
+			})
+		}()
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.quickReplyErr = "账户凭据已失效，请重新添加账户"
+		a.refresh()
+		return
+	}
+	a.quickReplyBusy = true
+	a.quickReplyErr = ""
+	a.refresh()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		err := mail.Send(ctx, toMailAccount(*acc), secret, out)
+		a.update(func() {
+			a.quickReplyBusy = false
+			switch {
+			case err == nil:
+				a.quickReply = ""
+				a.status = "已发送"
+			case isTransientSendError(err) && a.store != nil:
+				if qerr := a.enqueueOutbox(acc, out); qerr == nil {
+					a.quickReply = ""
+					a.status = "网络不可用，已存入发件箱"
+					a.refreshOutboxCount()
+				} else {
+					a.quickReplyErr = "无法加入发件箱：" + qerr.Error()
+				}
+			default:
+				a.quickReplyErr = connectionError(err)
+			}
+			a.refresh()
+		})
+	}()
 }
 
 // plainBodyView is the quiet, selectable plain-text reader. It keeps the

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.8
+
+- Quick reply: a one-line reply box at the bottom of the reader; Enter sends,
+  and the reply keeps the original `References` chain so it joins the same
+  conversation in other clients.
+- Transient quick-reply failures fall back to the outbox; permanent failures
+  stay in the box with the original text, ready to edit or resend.
+- The full reply, reply-all, and forward actions remain in the reader toolbar.
+
 ## 1.0.7
 
 - Conversation view: replies are grouped into one row by `Message-ID`,

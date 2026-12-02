@@ -65,6 +65,10 @@ type app struct {
 	remoteImages       map[string]bool
 	remoteHTML         map[string]string
 	loadingRemote      map[string]bool
+	quickReply         string
+	quickReplyFor      string
+	quickReplyBusy     bool
+	quickReplyErr      string
 
 	store            *store.Store
 	cacheDir         string
