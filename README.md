@@ -5,6 +5,8 @@ and [MyGo](https://github.com/egoist/mygo). It uses native MyGo UI rather than a
 bundled browser, keeps mail on the device, and talks IMAP and SMTP directly to
 the user's mail provider.
 
+Website and Windows download: https://aemail.bdprk.com
+
 ## What it does
 
 - Conversation view groups replies into one row by `Message-ID`,
