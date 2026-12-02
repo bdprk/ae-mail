@@ -1,0 +1,98 @@
+package main
+
+import (
+	"fmt"
+	"image/png"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// TestScreenshots renders development screenshots when AE_SHOTS is set. It is
+// not part of normal test runs and adds no release behavior.
+func TestScreenshots(t *testing.T) {
+	if os.Getenv("AE_SHOTS") == "" {
+		t.Skip("set AE_SHOTS=1 to write screenshots")
+	}
+	dir := os.Getenv("AE_SHOTS_DIR")
+	if dir == "" {
+		dir = "build/screenshots"
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newApp()
+	a.accounts = demoAccounts()
+	a.activeAccount = "demo"
+	a.folders = demoFolders()
+	a.messages = demoMessages()
+	a.selected = 0
+	a.status = "已同步"
+	a.setup = nil
+	a.chrome = windowChrome{
+		minimize:       func() {},
+		toggleMaximize: func() {},
+		close:          func() {},
+	}
+
+	for _, scale := range []float32{1, 1.25, 1.5} {
+		tt := ui.NewTester(a.view, 1280, 820)
+		tt.SetScale(scale)
+		saveTester(t, tt, fmt.Sprintf("%s/main-%s.png", dir, scaleName(scale)))
+	}
+
+	a.accounts = nil
+	a.activeAccount = ""
+	a.setup = newSetupState()
+	tt := ui.NewTester(a.view, 1280, 900)
+	saveTester(t, tt, dir+"/setup.png")
+
+	s := newSetupState()
+	s.step = 1
+	s.email = "you@gmail.com"
+	s.password = "app-password"
+	acc := Account{ID: "you@gmail.com", Name: "You", Email: s.email, Username: s.email, Provider: "gmail", IMAP: Server{Host: "imap.gmail.com", Port: 993, TLS: "ssl"}, SMTP: Server{Host: "smtp.gmail.com", Port: 465, TLS: "ssl"}}
+	s.found = &discoveredAccount{Account: acc, Source: "provider preset", Note: "Gmail 推荐使用 Google 账号登录；也可以使用应用专用密码。"}
+	s.showDetail = true
+	a.setup = s
+	tt = ui.NewTester(a.view, 1280, 900)
+	saveTester(t, tt, dir+"/setup-found.png")
+
+	// A cache-backed drafts folder, to check the draft header and list.
+	cached := newCachedApp(t)
+	cached.chrome = a.chrome
+	cached.folder = "drafts"
+	cached.status = "本地缓存"
+	cached.saveDraft(&composeState{
+		account: &cached.accounts[0],
+		to:      "team@example.com",
+		subject: "下周的发布计划",
+		body:    "这是保存在本机的草稿。\n\n关闭窗口时会自动保存。",
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cached.loadCachedMessages("drafts") && len(cached.messages) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cached.selected = 0
+	tt = ui.NewTester(cached.view, 1280, 820)
+	saveTester(t, tt, dir+"/drafts.png")
+	cached.closeCache()
+}
+
+func saveTester(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	f, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}

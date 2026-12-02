@@ -1,0 +1,1026 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"ae-mail/internal/mail"
+	"ae-mail/internal/oauth"
+	"ae-mail/internal/store"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type app struct {
+	win    *mygo.Window
+	closed bool
+
+	accounts      []Account
+	activeAccount string
+	folders       []Folder
+	folder        string
+
+	messages []Message
+	selected int
+	list     ui.ListState
+
+	search string
+	filter int
+
+	sidebarWidth float32
+	listWidth    float32
+	showSidebar  bool
+	chrome       windowChrome
+
+	setup       *setupState
+	compose     *composeState
+	composeWin  *mygo.Window
+	settings    bool
+	accountMenu bool
+	themeMode   int
+
+	syncing     bool
+	status      string
+	err         string
+	secrets     map[string]string
+	oauthTokens map[string]*oauth.Tokens
+	loadingBody map[string]bool
+	bodyErr     map[string]string
+	readCursor  string
+	readDone    bool
+
+	store            *store.Store
+	cacheDir         string
+	cacheErr         string
+	searchHits       []Message
+	searchScope      string
+	searching        bool
+	undo             *undoAction
+	showUndo         bool
+	outboxCount      int
+	retryingOutbox   bool
+	autoSyncOn       bool
+	updateStatus     string
+	updateChecking   bool
+	pendingUpdate    *mygo.Update
+	installingUpdate bool
+}
+
+func newApp() *app {
+	a := &app{
+		accounts:      nil,
+		activeAccount: "",
+		folders:       defaultFolders(),
+		folder:        "inbox",
+		messages:      nil,
+		selected:      -1,
+		sidebarWidth:  248,
+		listWidth:     380,
+		showSidebar:   true,
+		themeMode:     1,
+		status:        "未连接",
+		secrets:       map[string]string{},
+		oauthTokens:   map[string]*oauth.Tokens{},
+		loadingBody:   map[string]bool{},
+		bodyErr:       map[string]string{},
+	}
+	a.list.Selected = &a.selected
+	if os.Getenv("AE_DEMO") != "" {
+		a.accounts = demoAccounts()
+		a.activeAccount = "demo"
+		a.folders = demoFolders()
+		a.messages = demoMessages()
+		a.selected = 0
+		a.status = "已同步"
+	} else {
+		a.setup = newSetupState()
+	}
+	return a
+}
+
+func (a *app) activeAccountValue() *Account {
+	for i := range a.accounts {
+		if a.accounts[i].ID == a.activeAccount {
+			return &a.accounts[i]
+		}
+	}
+	if len(a.accounts) > 0 {
+		return &a.accounts[0]
+	}
+	return nil
+}
+
+func (a *app) accountTitle() string {
+	if acc := a.activeAccountValue(); acc != nil {
+		return acc.Email
+	}
+	return "未添加账户"
+}
+
+func (a *app) view(c *ui.Context) {
+	t := aeTheme(c.Theme().Dark)
+	c.SetTheme(t)
+
+	if a.setup != nil {
+		a.setupView(c)
+	} else {
+		a.mainView(c)
+	}
+}
+
+func (a *app) mainView(c *ui.Context) {
+	t := c.Theme()
+	if a.win != nil {
+		a.handleShortcuts(c)
+	}
+	// The sidebar runs the full height of the window; the caption strip sits
+	// over the content panes only, so the app keeps a single layer and no
+	// title bar.
+	ui.Split(c, &a.sidebarWidth, func() { a.sidebarView(c) }, func() {
+		ui.Column(c).Fill().Children(func() {
+			if a.win != nil {
+				a.windowControls(c, a.win)
+			} else {
+				// Tests and screenshots have no window to drive.
+				a.windowControlStrip(c, a.chrome)
+			}
+			if a.err != "" {
+				ui.Row(c).Padding(14, 8).Gap(10).AlignItems(ui.Center).Background(ui.RGBA(214, 69, 69, 0.10)).Children(func() {
+					ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
+					ui.Text(c, a.err).FontSize(12).TextColor(t.Danger).Grow(1).Wrap()
+					if ui.Button(c, "知道了").FontSize(11.5).Clicked() {
+						a.err = ""
+					}
+				})
+			}
+			ui.Split(c, &a.listWidth, func() { a.messageListView(c) }, func() { a.readingView(c) }).Fill()
+		})
+	}).Fill()
+}
+
+func (a *app) handleShortcuts(c *ui.Context) {
+	if c.Shortcut(ui.Cmd, ui.KeyN) {
+		a.openCompose()
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyR) {
+		a.sync()
+	}
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyU) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.toggleStarByID(msg.ID)
+		}
+	}
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyA) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.moveMessage(msg, "archive")
+		}
+	}
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyD) {
+		if msg := a.selectedMessage(); msg != nil {
+			a.moveMessage(msg, "trash")
+		}
+	}
+	if strings.TrimSpace(a.search) != "" && c.Shortcut(0, ui.KeyEscape) {
+		a.search = ""
+		a.searchScope = ""
+		a.searchHits = nil
+		a.searching = false
+		a.selected = 0
+	}
+}
+
+func (a *app) sidebarView(c *ui.Context) {
+	t := c.Theme()
+	side := t.SurfaceHover
+	if t.Dark {
+		side = ui.Hex("#1a1b1e")
+	}
+	ui.Column(c).Fill().Background(side).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).DragWindow().Children(func() {
+		ui.Box(c).Padding(12, 12, 8, 12).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Image(c, logoBitmap).Size(26, 26).Radius(7)
+				ui.SearchField(c, &a.search).Grow(1).Placeholder("搜索邮件")
+			})
+		})
+		ui.Box(c).Padding(4, 12, 10, 12).Children(func() {
+			ui.PrimaryButton(c, "").FillWidth().Children(func() {
+				ui.Icon(c, icon("pen-line")).FontSize(15)
+				ui.Text(c, "写邮件").SingleLine()
+			}).OnClick(a.openCompose)
+		})
+		a.accountHeader(c)
+
+		if ui.Sidebar(c, &a.folder, func() {
+			ui.SidebarSection(c, "邮箱", nil, func() {
+				for _, f := range a.folders {
+					item := ui.SidebarItem(c, f.ID, icon(f.Icon), f.Name)
+					if f.Unread > 0 {
+						item.Children(func() {
+							ui.Badge(c, fmt.Sprint(f.Unread))
+						})
+					}
+				}
+			})
+		}).Grow(1).Changed() {
+			a.onFolderChanged()
+		}
+
+		ui.Divider(c)
+		if a.outboxCount > 0 {
+			ui.Row(c).Padding(12, 8, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icon("send")).FontSize(13).TextColor(t.TextMuted)
+				ui.Text(c, fmt.Sprintf("发件箱 %d 封待发送", a.outboxCount)).FontSize(11.5).TextColor(t.TextMuted).Grow(1).SingleLine()
+				if ui.Button(c, "重试").Clicked() {
+					a.retryOutbox()
+				}
+			})
+		}
+		ui.Row(c).Padding(12, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			dot := t.TextMuted
+			if strings.HasPrefix(a.status, "已") || strings.HasPrefix(a.status, "刚刚") {
+				dot = t.Success
+			}
+			if a.syncing {
+				dot = t.Warning
+			}
+			ui.Box(c).Size(7, 7).Radius(4).Background(dot)
+			text := a.status
+			if a.syncing {
+				text = "正在同步…"
+			}
+			ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Grow(1)
+			if ui.Button(c, "").Label("同步").Tooltip("同步邮件").Children(func() {
+				ui.Icon(c, icon("refresh-cw")).FontSize(15)
+			}).Clicked() {
+				a.sync()
+			}
+			if ui.Button(c, "").Label("账户设置").Tooltip("账户设置").Children(func() {
+				ui.Icon(c, icon("settings")).FontSize(15)
+			}).Clicked() {
+				a.openSettings()
+			}
+		})
+	})
+}
+
+func (a *app) accountHeader(c *ui.Context) {
+	t := c.Theme()
+	acc := a.activeAccountValue()
+	name := "添加账户"
+	email := "连接你的邮箱"
+	if acc != nil {
+		name = acc.Name
+		email = acc.Email
+	}
+	m := ui.MenuBase(c, &a.accountMenu)
+	m.Trigger.FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Avatar(c, name, nil).Size(32, 32)
+		ui.Column(c).Grow(1).Gap(1).Children(func() {
+			ui.Text(c, name).FontSize(13).Bold().SingleLine()
+			ui.Text(c, email).FontSize(11).TextColor(t.TextMuted).SingleLine()
+		})
+		ui.Icon(c, icon("chevron-down")).FontSize(14).TextColor(t.TextMuted)
+	})
+	m.Popup(func(panel ui.Element) {
+		panel.Width(250).Padding(6).Radius(10).Background(t.Surface).Border(1, t.Border)
+		for _, account := range a.accounts {
+			item := m.RadioItem(account.ID == a.activeAccount).Padding(7, 10).Radius(6)
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			item.Children(func() {
+				ui.Text(c, account.Email).FontSize(12.5).SingleLine()
+			})
+			if item.Clicked() {
+				a.switchAccount(account.ID)
+			}
+		}
+		item := m.Item().Padding(7, 10).Radius(6)
+		if item.Highlighted() {
+			item.Background(t.SurfaceHover)
+		}
+		item.Children(func() {
+			ui.Text(c, "添加账户…").FontSize(12.5)
+		})
+		if item.Clicked() {
+			a.openAddAccount()
+		}
+	})
+}
+
+func (a *app) switchAccount(id string) {
+	if id == a.activeAccount {
+		return
+	}
+	a.activeAccount = id
+	a.folder = "inbox"
+	a.selected = 0
+	a.err = ""
+	a.saveState()
+	if id == "demo" {
+		a.folders = demoFolders()
+		a.messages = demoMessages()
+		a.status = "已同步"
+		a.win.Invalidate()
+		return
+	}
+	a.folders = defaultFolders()
+	a.messages = nil
+	a.status = "正在加载…"
+	a.win.Invalidate()
+	if a.applyCachedFolders(id) {
+		a.loadCachedMessages(a.folder)
+		a.status = "正在同步…"
+	}
+	go a.sync()
+}
+
+func (a *app) visibleMessages() []Message {
+	folder := a.folder
+	demo := a.activeAccountValue() != nil && a.activeAccountValue().ID == "demo"
+	q := strings.ToLower(strings.TrimSpace(a.search))
+	source := a.messages
+	if q != "" && a.isSearching() {
+		// Search runs in SQLite over every cached folder of every account.
+		source = a.searchHits
+	}
+	var out []Message
+	for _, m := range source {
+		if q == "" || !a.isSearching() {
+			if demo {
+				switch folder {
+				case "starred":
+					if !m.Starred {
+						continue
+					}
+				case "drafts":
+					if m.Folder != "drafts" {
+						continue
+					}
+				case "inbox":
+					if m.Folder == "drafts" {
+						continue
+					}
+				default:
+					continue
+				}
+			}
+		}
+		switch a.filter {
+		case 1:
+			if !m.Unread {
+				continue
+			}
+		case 2:
+			if !m.Starred {
+				continue
+			}
+		case 3:
+			if !m.HasFiles {
+				continue
+			}
+		}
+		if q != "" && !a.isSearching() {
+			hay := strings.ToLower(m.FromName + " " + m.FromEmail + " " + m.Subject + " " + m.Preview + " " + m.Body)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (a *app) selectedMessage() *Message {
+	msgs := a.visibleMessages()
+	if a.selected < 0 || a.selected >= len(msgs) {
+		return nil
+	}
+	return &msgs[a.selected]
+}
+
+func (a *app) toggleStar(i int) {
+	msgs := a.visibleMessages()
+	if i < 0 || i >= len(msgs) {
+		return
+	}
+	id := msgs[i].ID
+	for j := range a.messages {
+		if a.messages[j].ID == id {
+			a.messages[j].Starred = !a.messages[j].Starred
+			return
+		}
+	}
+}
+
+func formatListTime(t time.Time) string {
+	now := time.Now()
+	if t.Year() == now.Year() && t.Month() == now.Month() && t.Day() == now.Day() {
+		return t.Format("15:04")
+	}
+	if t.Year() == now.Year() {
+		return t.Format("1月2日")
+	}
+	return t.Format("2006/1/2")
+}
+
+func formatFullTime(t time.Time) string {
+	return t.Format("2006年1月2日 15:04")
+}
+
+func (a *app) sync() {
+	if a.syncing {
+		return
+	}
+	acc := a.activeAccountValue()
+	if acc == nil {
+		return
+	}
+	if acc.ID == "demo" {
+		a.syncing = true
+		a.status = "正在同步…"
+		a.win.Invalidate()
+		go func() {
+			time.Sleep(900 * time.Millisecond)
+			a.win.Update(func() {
+				a.syncing = false
+				a.status = "刚刚同步"
+			})
+		}()
+		return
+	}
+	if a.folder == "unified" {
+		// Every account's inbox is on screen; refresh them together.
+		a.syncUnified()
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.status = "需要重新登录"
+		a.err = "账户凭据已失效，请重新添加账户。"
+		return
+	}
+	a.syncing = true
+	a.status = "正在同步…"
+	a.err = ""
+	a.win.Invalidate()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		if err != nil {
+			a.win.Update(func() {
+				a.syncing = false
+				a.status = "同步失败"
+				a.err = connectionError(err)
+			})
+			return
+		}
+		defer client.Close()
+		folders, err := client.ListFolders(ctx)
+		if err != nil {
+			a.win.Update(func() {
+				a.syncing = false
+				a.status = "同步失败"
+				a.err = connectionError(err)
+			})
+			return
+		}
+		remote := "INBOX"
+		for _, f := range folders {
+			if f.SpecialUse == mail.SpecialUseInbox {
+				remote = f.Name
+				break
+			}
+		}
+		summaries, err := client.SyncFolder(ctx, remote, 100)
+		if err != nil {
+			a.win.Update(func() {
+				a.syncing = false
+				a.status = "同步失败"
+				a.err = connectionError(err)
+			})
+			return
+		}
+		outFolders := make([]Folder, 0, len(folders))
+		for _, f := range folders {
+			outFolders = append(outFolders, fromMailFolder(f))
+		}
+		outMessages := make([]Message, 0, len(summaries))
+		for _, m := range summaries {
+			outMessages = append(outMessages, fromMailSummary(acc.ID, m))
+		}
+		a.cacheFolders(acc.ID, outFolders)
+		a.cacheSummaries(acc.ID, "inbox", summaries)
+		a.win.Update(func() {
+			oldCount := len(a.messages)
+			a.syncing = false
+			a.status = "刚刚同步"
+			a.folders = a.withUnified(withStandardFolders(outFolders))
+			if a.folder == "inbox" || a.folder == "" {
+				a.messages = outMessages
+			}
+			if a.selected >= len(a.messages) {
+				a.selected = len(a.messages) - 1
+			}
+			if a.selected < 0 && len(a.messages) > 0 {
+				a.selected = 0
+			}
+			if fresh := len(outMessages) - oldCount; fresh > 0 && oldCount > 0 && a.folder == "inbox" {
+				_ = mygo.NewNotification(mygo.NotificationOptions{
+					Title: "AE Mail",
+					Body:  fmt.Sprintf("收到 %d 封新邮件", fresh),
+				}).Show()
+			}
+		})
+		a.retryOutbox()
+	}()
+}
+
+func (a *app) onFolderChanged() {
+	acc := a.activeAccountValue()
+	if acc == nil {
+		return
+	}
+	a.selected = 0
+	if acc.ID == "demo" {
+		a.messages = demoMessages()
+		a.win.Invalidate()
+		return
+	}
+	switch a.folder {
+	case "drafts", "starred":
+		// Local views: drafts live in the cache, starred spans every folder.
+		a.loadCachedMessages(a.folder)
+		a.status = "本地缓存"
+		a.win.Invalidate()
+		return
+	case "unified":
+		a.loadCachedMessages("unified")
+		a.status = "本地缓存"
+		a.win.Invalidate()
+		go a.syncUnified()
+		return
+	}
+	// Show what we have on disk, then refresh from the server.
+	if a.loadCachedMessages(a.folder) {
+		a.win.Invalidate()
+	}
+	go a.loadFolder(a.folder)
+}
+
+func (a *app) loadFolder(folderID string) {
+	acc := a.activeAccountValue()
+	if acc == nil || acc.ID == "demo" {
+		return
+	}
+	switch folderID {
+	case "drafts", "starred", "unified":
+		return
+	}
+	if strings.HasPrefix(folderID, "label-") {
+		a.win.Update(func() {
+			a.messages = nil
+			a.selected = -1
+			a.status = "标签尚未同步"
+		})
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.win.Update(func() {
+			a.status = "需要重新登录"
+			a.err = "账户凭据已失效，请重新添加账户。"
+		})
+		return
+	}
+	a.win.Update(func() {
+		a.syncing = true
+		a.status = "正在加载…"
+		a.err = ""
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+	if err != nil {
+		a.win.Update(func() {
+			a.syncing = false
+			a.status = "加载失败"
+			a.err = connectionError(err)
+		})
+		return
+	}
+	defer client.Close()
+	remote := a.remoteForFolder(folderID)
+	summaries, err := client.SyncFolder(ctx, remote, 100)
+	if err != nil {
+		a.win.Update(func() {
+			a.syncing = false
+			a.status = "加载失败"
+			a.err = connectionError(err)
+		})
+		return
+	}
+	out := make([]Message, 0, len(summaries))
+	for _, m := range summaries {
+		msg := fromMailSummary(acc.ID, m)
+		msg.Folder = folderID
+		out = append(out, msg)
+	}
+	a.cacheSummaries(acc.ID, folderID, summaries)
+	a.win.Update(func() {
+		a.syncing = false
+		a.status = "刚刚同步"
+		if a.folder != folderID {
+			return
+		}
+		a.messages = out
+		a.selected = 0
+		if len(out) == 0 {
+			a.selected = -1
+		}
+	})
+}
+
+// syncUnified refreshes every account's inbox for the all-inboxes view.
+func (a *app) syncUnified() {
+	if a.syncing {
+		return
+	}
+	a.syncing = true
+	a.status = "正在同步…"
+	a.win.Invalidate()
+	defer func() {
+		a.win.Update(func() {
+			a.syncing = false
+			a.status = "刚刚同步"
+			if a.folder == "unified" {
+				a.loadCachedMessages("unified")
+			}
+		})
+	}()
+	for i := range a.accounts {
+		acc := a.accounts[i]
+		if acc.ID == "demo" {
+			continue
+		}
+		secret := a.secretForAccount(&acc)
+		if secret == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		client, err := mail.Connect(ctx, toMailAccount(acc), secret)
+		if err != nil {
+			cancel()
+			continue
+		}
+		remote := "INBOX"
+		if folders, ferr := client.ListFolders(ctx); ferr == nil {
+			a.cacheFolders(acc.ID, func() []Folder {
+				out := make([]Folder, 0, len(folders))
+				for _, f := range folders {
+					out = append(out, fromMailFolder(f))
+				}
+				return out
+			}())
+			for _, f := range folders {
+				if f.SpecialUse == mail.SpecialUseInbox {
+					remote = f.Name
+					break
+				}
+			}
+		}
+		if summaries, serr := client.SyncFolder(ctx, remote, 80); serr == nil {
+			a.cacheSummaries(acc.ID, "inbox", summaries)
+		}
+		client.Close()
+		cancel()
+	}
+}
+
+func (a *app) accountByID(id string) *Account {
+	for i := range a.accounts {
+		if a.accounts[i].ID == id {
+			return &a.accounts[i]
+		}
+	}
+	return nil
+}
+
+// accountLabel is the short name the unified inbox shows for a message's
+// account, so two accounts never blur together.
+func (a *app) accountLabel(accountID string) string {
+	acc := a.accountByID(accountID)
+	if acc == nil {
+		return ""
+	}
+	if strings.TrimSpace(acc.Name) != "" {
+		return truncate(acc.Name, 12)
+	}
+	return truncate(displayNameFromEmail(acc.Email), 12)
+}
+
+func (a *app) moveMessage(msg *Message, targetID string) {
+	if msg == nil {
+		return
+	}
+	var target *Folder
+	for i := range a.folders {
+		if a.folders[i].ID == targetID {
+			target = &a.folders[i]
+			break
+		}
+	}
+	if target == nil {
+		a.err = "找不到目标文件夹"
+		return
+	}
+	if msg.AccountID == "demo" {
+		a.removeMessage(msg.ID)
+		return
+	}
+	acc := a.accountByID(msg.AccountID)
+	if acc == nil {
+		return
+	}
+	secret := a.secretForAccount(acc)
+	remoteTarget := a.remoteForFolder(targetID)
+	if secret == "" {
+		a.err = "无法移动：账户需要重新登录"
+		return
+	}
+	from := a.folderFor(msg)
+	uid := msg.UID
+	accountID := msg.AccountID
+	remoteFrom := a.remoteForFolder(from)
+	a.err = ""
+	a.status = "正在移动到" + target.Name + "…"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		if err == nil {
+			defer client.Close()
+			err = client.Move(ctx, remoteFrom, uid, remoteTarget)
+			if err != nil && isStandardFolder(targetID) {
+				// Servers without an Archive/Trash folder get one on first use.
+				if cerr := client.CreateFolder(ctx, remoteTarget); cerr == nil {
+					err = client.Move(ctx, remoteFrom, uid, remoteTarget)
+				}
+			}
+		}
+		a.win.Update(func() {
+			if err != nil {
+				a.err = connectionError(err)
+				a.status = "移动失败"
+				return
+			}
+			a.removeMessage(msg.ID)
+			a.offerUndo(msg, from, targetID)
+			a.status = "已移动到" + target.Name
+			if a.store != nil {
+				go func() {
+					cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer ccancel()
+					_ = a.store.MoveMessage(cctx, accountID, from, uid, targetID)
+				}()
+			}
+		})
+	}()
+}
+
+func (a *app) removeMessage(id string) {
+	for i := range a.messages {
+		if a.messages[i].ID == id {
+			a.messages = append(a.messages[:i], a.messages[i+1:]...)
+			if a.selected >= len(a.messages) {
+				a.selected = len(a.messages) - 1
+			}
+			break
+		}
+	}
+	for i := range a.searchHits {
+		if a.searchHits[i].ID == id {
+			a.searchHits = append(a.searchHits[:i], a.searchHits[i+1:]...)
+			break
+		}
+	}
+}
+
+// insertMessage puts a message back where it belongs after an undo, keeping
+// the list in date order so the restored row lands in its old place.
+func (a *app) insertMessage(msg Message) {
+	if msg.ID == "" {
+		return
+	}
+	for i := range a.messages {
+		if a.messages[i].ID == msg.ID && a.messages[i].AccountID == msg.AccountID {
+			return
+		}
+	}
+	a.messages = append(a.messages, msg)
+	sort.SliceStable(a.messages, func(i, j int) bool {
+		return a.messages[i].Date.After(a.messages[j].Date)
+	})
+	for i := range a.messages {
+		if a.messages[i].ID == msg.ID && a.messages[i].AccountID == msg.AccountID {
+			a.selected = i
+			break
+		}
+	}
+	a.refresh()
+}
+
+func (a *app) ensureBody(msg *Message) {
+	if msg == nil || msg.AccountID == "demo" || isDraftMessage(*msg) {
+		return
+	}
+	key := msg.ID
+	if key == "" {
+		key = fmt.Sprintf("%s:%d", msg.AccountID, msg.UID)
+	}
+	if a.loadingBody[key] || msg.Body != "" || msg.HTML != "" {
+		return
+	}
+	var acc *Account
+	for i := range a.accounts {
+		if a.accounts[i].ID == msg.AccountID {
+			acc = &a.accounts[i]
+			break
+		}
+	}
+	if acc == nil {
+		return
+	}
+	secret := a.secretForAccount(acc)
+	folder := a.folderFor(msg)
+	uid := msg.UID
+	accountID := acc.ID
+	a.loadingBody[key] = true
+
+	offline := func() {
+		a.win.Update(func() {
+			delete(a.loadingBody, key)
+			a.bodyErr[key] = "正文还没有缓存到本机，重新登录账户后可以下载"
+		})
+	}
+
+	if a.store != nil {
+		// A cached body is instant and works offline, with or without a password.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			text, html, ok, err := a.store.Body(ctx, accountID, folder, uid)
+			if err == nil && ok && (text != "" || html != "") {
+				a.win.Update(func() {
+					delete(a.loadingBody, key)
+					delete(a.bodyErr, key)
+					a.applyBody(accountID, folder, uid, text, html)
+				})
+				return
+			}
+			if secret == "" {
+				offline()
+				return
+			}
+			a.fetchBody(acc, secret, accountID, folder, uid, key)
+		}()
+		return
+	}
+	if secret == "" {
+		offline()
+		return
+	}
+	go a.fetchBody(acc, secret, accountID, folder, uid, key)
+}
+
+func (a *app) fetchBody(acc *Account, secret, accountID, folder string, uid uint32, key string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+	if err == nil {
+		defer client.Close()
+		full, ferr := client.FetchMessage(ctx, a.remoteForFolder(folder), uid, true)
+		if ferr != nil {
+			err = ferr
+		} else {
+			out := fromMailMessage(accountID, full)
+			a.win.Update(func() {
+				delete(a.loadingBody, key)
+				delete(a.bodyErr, key)
+				a.applyBody(accountID, folder, uid, out.Body, out.HTML)
+			})
+			a.cacheBody(accountID, folder, uid, out.Body, out.HTML)
+			return
+		}
+	}
+	a.win.Update(func() {
+		delete(a.loadingBody, key)
+		a.bodyErr[key] = connectionError(err)
+	})
+}
+
+func (a *app) cacheBody(accountID, folder string, uid uint32, text, html string) {
+	if a.store == nil || uid == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.store.SaveBody(ctx, accountID, folder, uid, text, html)
+	}()
+}
+
+// applyBody writes a fetched or cached body into every list that shows it.
+func (a *app) applyBody(accountID, folder string, uid uint32, text, html string) {
+	apply := func(list []Message) {
+		for i := range list {
+			if list[i].AccountID == accountID && list[i].UID == uid {
+				if folder != "" && list[i].Folder != "" && list[i].Folder != folder {
+					continue
+				}
+				list[i].Body = text
+				list[i].HTML = html
+				list[i].Unread = false
+			}
+		}
+	}
+	apply(a.messages)
+	apply(a.searchHits)
+	a.win.Invalidate()
+}
+
+func (a *app) remoteFolderName() string {
+	for _, f := range a.folders {
+		if f.ID == a.folder && f.RemoteName != "" {
+			return f.RemoteName
+		}
+	}
+	if a.folder == "inbox" || a.folder == "" {
+		return "INBOX"
+	}
+	return a.folder
+}
+
+func (a *app) openSettings() {
+	a.setup = &setupState{mode: setupSettings}
+}
+
+func (a *app) openCompose() {
+	a.compose = newComposeState(a.activeAccountValue(), nil)
+	a.compose.mode = "new"
+	a.showComposeWindow()
+}
+
+func (a *app) openAddAccount() {
+	a.setup = newSetupState()
+}
+
+// removeAccount forgets the credentials and every cached byte of one mailbox.
+func (a *app) removeAccount(id string) {
+	if id == "" || id == "demo" {
+		return
+	}
+	out := a.accounts[:0]
+	for _, acc := range a.accounts {
+		if acc.ID != id {
+			out = append(out, acc)
+		}
+	}
+	a.accounts = out
+	delete(a.secrets, id)
+	delete(a.oauthTokens, id)
+	_ = mygo.Secrets.Delete("account:" + id)
+	if a.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = a.store.DeleteAccount(ctx, id)
+		cancel()
+	}
+	a.status = "账户已移除"
+	a.err = ""
+	if a.activeAccount == id {
+		if len(a.accounts) > 0 {
+			a.activeAccount = a.accounts[0].ID
+			a.folder = "inbox"
+			a.messages = nil
+			a.selected = -1
+			a.applyCachedFolders(a.activeAccount)
+			a.loadCachedMessages(a.folder)
+			go a.sync()
+		} else {
+			a.activeAccount = ""
+			a.messages = nil
+			a.selected = -1
+			a.folders = defaultFolders()
+			a.setup = newSetupState()
+		}
+	}
+	a.saveState()
+	a.refreshOutboxCount()
+	a.refresh()
+}

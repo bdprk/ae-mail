@@ -1,0 +1,136 @@
+# AE Mail
+
+AE Mail is a quiet, local-first desktop mail client for Windows, built with Go
+and [MyGo](https://github.com/egoist/mygo). It uses native MyGo UI rather than a
+bundled browser, keeps mail on the device, and talks IMAP and SMTP directly to
+the user's mail provider.
+
+## What it does
+
+- Multiple accounts with a unified inbox, per-account badges, and account
+  switching.
+- One-step sign-in: enter the mailbox address and password, and AE Mail
+  discovers the server settings and connects immediately. A manual server form
+  appears only when discovery fails.
+- Thunderbird-style automatic server discovery: provider presets, Mozilla
+  autoconfig, the Thunderbird ISPDB, Microsoft Autodiscover, DNS SRV records,
+  and common host-name probing.
+- IMAP folders, message list, native reading, local search, and lazy body
+  loading.
+- A local SQLite cache with FTS5 search, so folders and recent mail open
+  offline; unread counts and flags survive restarts.
+- Drafts saved locally, a persistent outbox with retry/backoff, and undo for
+  moving messages.
+- Compose, reply, reply-all, forward, attachments, and SMTP delivery.
+- QQ Mail, Foxmail, 163, 126, and yeah.net support through provider
+  authorization codes (the value users normally call the "client password").
+- Native light, dark, and follow-system themes, Chinese UI, and a custom-drawn
+  title bar whose minimize, maximize, and close buttons scale correctly at
+  100%, 125%, and 150% display scaling.
+- Signed in-app updates from GitHub Releases, with delta downloads, signature
+  verification before installation, and automatic relaunch.
+- One running instance; launching again focuses the existing window.
+
+## Requirements
+
+- Windows 10/11 (x64 or arm64) for the packaged app.
+- Go 1.27.3 or newer to build from source.
+- No Bun, Node, Chromium, or WebView2 is needed for the native UI build.
+
+## Build
+
+```sh
+go tool mygo dev
+GOFLAGS=-tags=mygo_nowebview go tool mygo build
+```
+
+`mygo build` writes the executable and the Windows installer under
+`build/windows-amd64/`. The `mygo_nowebview` tag leaves the WebView2 runtime
+out of the app because AE Mail never renders mail in a browser engine.
+
+Build products stay under `build/` and are not tracked. Source code lives at
+`github.com/bdprk/ae-mail`; installers, delta packages, and the signed update
+feed are published separately at
+`github.com/trevv731-hue/ae-mail/releases`.
+
+## Sign-in
+
+The sign-in page asks for two things: the mailbox address and the password
+(or provider authorization code). There is no provider picker and no prefilled
+address. Server settings are discovered in the background and used directly;
+only a failed discovery opens the manual IMAP/SMTP form.
+
+Gmail and Outlook accounts that require OAuth cannot use the current sign-in
+page. Gmail users should create an app password from a Google Account with
+2-Step Verification and enter it as the password. The OAuth client code remains
+in the repository for a future opt-in, but no OAuth button is shown in the UI.
+
+## Provider notes
+
+- Gmail: `imap.gmail.com:993` (SSL), `smtp.gmail.com:465` (SSL). Use OAuth or
+  an app password.
+- Outlook / Microsoft 365: `outlook.office365.com:993` (SSL),
+  `smtp.office365.com:587` (STARTTLS). OAuth is the reliable path.
+- QQ Mail / Foxmail: `imap.qq.com:993` (SSL), `smtp.qq.com:465` (SSL). Enable
+  IMAP/SMTP in the QQ Mail web settings and generate the 16-character
+  authorization code. The code is entered in the password field; the QQ login
+  password itself is not accepted for IMAP.
+- 163 / 126 / yeah.net: use the client authorization code. AE Mail sends the
+  IMAP `ID` command after login, which NetEase requires to avoid
+  `Unsafe Login`.
+- iCloud, Yahoo, and Fastmail: use an app-specific password.
+
+## Data and privacy
+
+- Account configuration is stored in `accounts.json` in the app's user-data
+  directory. Passwords and authorization codes are stored in the Windows
+  Credential Manager through `mygo.Secrets`; OAuth refresh tokens are stored
+  there too. OAuth access tokens stay in memory.
+- Mail is cached in `cache\ae-mail.db` (SQLite, FTS5 index) for offline reading
+  and search. Drafts and queued outgoing mail live in `cache\drafts` and
+  `cache\outbox`.
+- Mail is fetched directly from the provider. AE Mail has no server, no
+  telemetry, and no analytics.
+- No mail body is rendered by a browser engine. HTML-only messages are
+  converted to readable text for the native reader.
+- Removing an account in Settings deletes its local cache and its Credential
+  Manager entry. Uninstalling leaves `%APPDATA%\AE Mail` and saved credentials
+  untouched; remove accounts first, or clear both manually.
+
+## Known limits
+
+- Received attachments are listed but cannot be downloaded or opened yet.
+  Forwarding does not carry the original attachments automatically.
+- HTML mail is shown as plain text; there is no WebView2 or remote-content
+  rendering.
+- Search covers the local cache (FTS5), not the full server mailbox.
+- Conversation threading and server-side filters are not implemented.
+- Gmail OAuth needs client IDs plus Google verification for public use; Gmail
+  app passwords work today.
+
+## Project layout
+
+```text
+app.go / sidebar / maillist / reading / compose / setup   native UI
+discovery.go                                              UI-facing discovery
+mail_bridge.go                                            UI <-> engine models
+persistence.go                                            accounts and secrets
+oauth_config.go                                           OAuth client configuration
+internal/mail/                                            IMAP, SMTP, MIME, discovery
+internal/oauth/                                           Google/Microsoft desktop OAuth
+tools/icon/                                               application icon generator
+```
+
+## Status
+
+AE Mail 1.0.3 is a working native client: one-step account sign-in, automatic
+server discovery, IMAP sync, local cache and search, reading, drafting, outbox
+delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
+installer, and signed in-app updates from GitHub Releases are in place. Downloads
+and the update feed live at https://github.com/trevv731-hue/ae-mail/releases.
+
+The installer is not signed with a publicly trusted code-signing certificate
+yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on
+the release page. Updates themselves are Ed25519-signed and rejected if
+tampered with. Received-attachment download, full HTML rendering, and an OAuth
+sign-in option remain open.

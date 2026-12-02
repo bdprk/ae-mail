@@ -1,0 +1,518 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"mime"
+	netmail "net/mail"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ae-mail/internal/mail"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type composeState struct {
+	account     *Account
+	mode        string
+	original    *Message
+	to          string
+	cc          string
+	bcc         string
+	subject     string
+	body        string
+	showCc      bool
+	sending     bool
+	err         string
+	attachments []mail.Attachment
+
+	draftID         string
+	draftAccountID  string
+	attachmentPaths []string
+	finished        bool
+	draftSaved      bool
+}
+
+func newComposeState(acc *Account, original *Message) *composeState {
+	co := &composeState{account: acc, mode: "new", original: original}
+	if acc != nil {
+		co.draftAccountID = acc.ID
+	}
+	return co
+}
+
+func (a *app) openReply(msg *Message, all bool) {
+	if msg == nil {
+		return
+	}
+	// Reply from the account that received the mail, not whichever account is
+	// currently selected in a unified view.
+	acc := a.accountByID(msg.AccountID)
+	if acc == nil {
+		acc = a.activeAccountValue()
+	}
+	to := msg.FromEmail
+	cc := ""
+	if all {
+		own := ""
+		if acc != nil {
+			own = strings.ToLower(strings.TrimSpace(acc.Email))
+		}
+		parts := []string{msg.FromEmail}
+		for _, addr := range msg.To {
+			if strings.EqualFold(addr, own) || strings.EqualFold(addr, msg.FromEmail) {
+				continue
+			}
+			parts = append(parts, addr)
+		}
+		to = strings.Join(uniqueStrings(parts), ", ")
+		var keep []string
+		for _, addr := range msg.Cc {
+			if strings.EqualFold(addr, own) {
+				continue
+			}
+			keep = append(keep, addr)
+		}
+		cc = strings.Join(uniqueStrings(keep), ", ")
+	}
+	c := &composeState{
+		account:        acc,
+		draftAccountID: accountIDOf(acc),
+		mode:           "reply",
+		original:       msg,
+		to:             to,
+		cc:             cc,
+		showCc:         cc != "",
+		subject:        replySubject(msg.Subject),
+		body:           "\n\n" + formatFullTime(msg.Date) + "，" + msg.FromName + " 写道：\n" + quoteText(msg.Body),
+	}
+	a.compose = c
+	a.showComposeWindow()
+}
+
+func (a *app) openForward(msg *Message) {
+	if msg == nil {
+		return
+	}
+	acc := a.accountByID(msg.AccountID)
+	if acc == nil {
+		acc = a.activeAccountValue()
+	}
+	c := &composeState{
+		account:        acc,
+		draftAccountID: accountIDOf(acc),
+		mode:           "forward",
+		original:       msg,
+		subject:        forwardSubject(msg.Subject),
+		body:           "\n\n---------- 转发邮件 ----------\n发件人：" + msg.FromName + " <" + msg.FromEmail + ">\n日期：" + formatFullTime(msg.Date) + "\n主题：" + msg.Subject + "\n\n" + msg.Body,
+	}
+	a.compose = c
+	a.showComposeWindow()
+}
+
+func accountIDOf(acc *Account) string {
+	if acc == nil {
+		return ""
+	}
+	return acc.ID
+}
+
+func (a *app) showComposeWindow() {
+	if a.compose == nil {
+		return
+	}
+	if a.composeWin != nil {
+		a.composeWin.Focus()
+		return
+	}
+	a.composeWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:             "写邮件 · AE Mail",
+		Parent:            a.win,
+		Modal:             true,
+		Width:             780,
+		Height:            680,
+		MinWidth:          560,
+		MinHeight:         460,
+		TitleBarStyle:     mygo.TitleBarHidden,
+		TitleBarHeight:    40,
+		HideWindowButtons: true,
+		Content:           ui.View(a.composeView),
+	})
+	a.composeWin.OnClosed(func() {
+		if a.compose != nil && !a.compose.finished {
+			a.saveDraft(a.compose)
+		}
+		a.composeWin = nil
+		a.compose = nil
+	})
+}
+
+// invalidateCompose repaints the compose window; the main window may not be
+// the one that shows the error or the sending state.
+func (a *app) invalidateCompose() {
+	if a.composeWin != nil {
+		a.composeWin.Invalidate()
+		return
+	}
+	a.refresh()
+}
+
+func (a *app) composeView(c *ui.Context) {
+	t := c.Theme()
+	c.SetTheme(aeTheme(c.Theme().Dark))
+	if a.compose == nil {
+		ui.Column(c).Fill().Center().Children(func() { ui.Text(c, "没有正在编辑的邮件") })
+		return
+	}
+	co := a.compose
+
+	ui.Column(c).Fill().Background(t.Background).Children(func() {
+		a.windowControls(c, a.composeWin)
+		ui.Row(c).Height(52).Padding(0, 16).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
+			ui.Text(c, "写邮件").FontSize(15).Bold()
+			ui.Spacer(c)
+			if co.err != "" {
+				ui.Text(c, co.err).FontSize(12).TextColor(t.Danger)
+			}
+			if ui.PrimaryButton(c, "发送").Disabled(co.sending).Clicked() {
+				a.sendCompose()
+			}
+			if ui.Button(c, "取消").Clicked() {
+				a.closeCompose()
+			}
+		})
+
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(24, 24).Gap(12).Children(func() {
+				a.composeField(c, "发件人", co.accountEmail())
+				a.composeInput(c, "收件人", &co.to, "name@example.com")
+				if co.showCc {
+					a.composeInput(c, "抄送", &co.cc, "name@example.com")
+					a.composeInput(c, "密送", &co.bcc, "name@example.com")
+				} else {
+					ui.Row(c).Children(func() {
+						if ui.Button(c, "添加抄送/密送").Clicked() {
+							co.showCc = true
+						}
+					})
+				}
+				a.composeInput(c, "主题", &co.subject, "")
+				ui.TextArea(c, &co.body).Fill().MinHeight(320).FontSize(14).LineHeight(1.5).Placeholder("写点什么…")
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if ui.Button(c, "").Label("添加附件").Tooltip("添加附件").Children(func() {
+						ui.Icon(c, icon("paperclip")).FontSize(14)
+						ui.Text(c, "添加附件").SingleLine()
+					}).Clicked() {
+						a.addComposeAttachments()
+					}
+					ui.Text(c, fmt.Sprintf("%d 个附件", len(co.attachments))).FontSize(11.5).TextColor(t.TextMuted)
+				})
+				for i, att := range co.attachments {
+					i := i
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
+						ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
+						ui.Text(c, att.Filename).FontSize(12).Grow(1).SingleLine()
+						ui.Text(c, formatBytes(att.Size)).FontSize(10.5).TextColor(t.TextMuted)
+						if ui.Button(c, "").Label("移除附件").Tooltip("移除").Children(func() {
+							ui.Icon(c, icon("x")).FontSize(12)
+						}).Clicked() {
+							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
+							if i < len(co.attachmentPaths) {
+								co.attachmentPaths = append(co.attachmentPaths[:i], co.attachmentPaths[i+1:]...)
+							}
+						}
+					})
+				}
+				if co.original != nil && co.original.HasFiles {
+					ui.Text(c, "原邮件带有附件；如需随信转发，请在此手动添加").FontSize(12).TextColor(t.TextMuted)
+				}
+			})
+		})
+	})
+}
+
+func (a *app) composeField(c *ui.Context, label, value string) {
+	t := c.Theme()
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).Width(60).FontSize(12.5).TextColor(t.TextMuted)
+		ui.Text(c, value).FontSize(13)
+	})
+}
+
+func (a *app) composeInput(c *ui.Context, label string, value *string, placeholder string) {
+	t := c.Theme()
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).Width(60).FontSize(12.5).TextColor(t.TextMuted)
+		ui.TextInput(c, value).Grow(1).Placeholder(placeholder).FontSize(13)
+	})
+}
+
+func (co *composeState) accountEmail() string {
+	if co.account != nil {
+		return co.account.Email
+	}
+	return ""
+}
+
+func (a *app) closeCompose() {
+	if a.compose != nil && !a.compose.finished {
+		a.saveDraft(a.compose)
+	}
+	if a.composeWin != nil {
+		a.composeWin.Close()
+	}
+	a.composeWin = nil
+	a.compose = nil
+}
+
+func (a *app) addComposeAttachments() {
+	if a.compose == nil {
+		return
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   a.composeWin,
+			Title:    "添加附件",
+			Multiple: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		var added []mail.Attachment
+		var attPaths []string
+		var skipped []string
+		for _, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if info.Size() > 25*1024*1024 {
+				skipped = append(skipped, filepath.Base(path)+" 超过 25 MB")
+				continue
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			contentType := mime.TypeByExtension(filepath.Ext(path))
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			added = append(added, mail.Attachment{
+				Filename:    filepath.Base(path),
+				ContentType: contentType,
+				Size:        len(data),
+				Data:        data,
+			})
+			attPaths = append(attPaths, path)
+		}
+		a.update(func() {
+			if a.compose != nil {
+				a.compose.attachments = append(a.compose.attachments, added...)
+				a.compose.attachmentPaths = append(a.compose.attachmentPaths, attPaths...)
+				switch {
+				case len(skipped) > 0:
+					a.compose.err = "未添加：" + strings.Join(skipped, "；")
+				case len(added) > 0:
+					a.compose.err = ""
+				}
+			}
+			a.invalidateCompose()
+		})
+	}()
+}
+
+func formatBytes(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+func (a *app) sendCompose() {
+	if a.compose == nil {
+		return
+	}
+	co := a.compose
+	if strings.TrimSpace(co.to) == "" {
+		co.err = "请填写收件人"
+		a.invalidateCompose()
+		return
+	}
+	acc := co.account
+	if acc == nil {
+		acc = a.activeAccountValue()
+	}
+	if acc == nil {
+		co.err = "没有可用的发件账户"
+		a.invalidateCompose()
+		return
+	}
+	to, err := parseAddresses(co.to)
+	if err != nil {
+		co.err = "收件人格式不正确：" + err.Error()
+		a.invalidateCompose()
+		return
+	}
+	cc, _ := parseAddresses(co.cc)
+	bcc, _ := parseAddresses(co.bcc)
+	out := mail.Outgoing{
+		From:        mail.Address{Name: acc.Name, Email: acc.Email},
+		To:          to,
+		Cc:          cc,
+		Bcc:         bcc,
+		Subject:     co.subject,
+		Text:        co.body,
+		HTML:        textToHTML(co.body),
+		Attachments: co.attachments,
+	}
+	if co.original != nil {
+		if co.original.MessageID() != "" {
+			out.InReplyTo = []string{co.original.MessageID()}
+			out.References = []string{co.original.MessageID()}
+		}
+	}
+	secret := a.secretForAccount(acc)
+	if acc.ID == "demo" {
+		// Keep the demo account useful for UI review without network access.
+		co.sending = true
+		a.invalidateCompose()
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			a.win.Update(func() {
+				a.closeCompose()
+				a.status = "已发送（演示）"
+			})
+		}()
+		return
+	}
+	if secret == "" {
+		co.err = "账户凭据已失效，请重新添加账户"
+		a.invalidateCompose()
+		return
+	}
+	co.sending = true
+	co.err = ""
+	a.invalidateCompose()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		err := mail.Send(ctx, toMailAccount(*acc), secret, out)
+		if err != nil {
+			var partial *mail.PartialError
+			if errorsAs(err, &partial) && partial.Sent {
+				a.win.Update(func() {
+					co.sending = false
+					co.finished = true
+					a.deleteDraft(co.draftID)
+					a.dropComposeWindow()
+					a.status = "已发送（发件箱副本保存失败）"
+				})
+				return
+			}
+			if isTransientSendError(err) && a.store != nil {
+				if qerr := a.enqueueOutbox(acc, out); qerr == nil {
+					a.win.Update(func() {
+						co.sending = false
+						co.finished = true
+						a.deleteDraft(co.draftID)
+						a.dropComposeWindow()
+						a.status = "网络不可用，已存入发件箱"
+						a.refreshOutboxCount()
+					})
+					return
+				}
+			}
+			a.win.Update(func() {
+				co.sending = false
+				co.err = connectionError(err)
+				a.invalidateCompose()
+			})
+			return
+		}
+		a.win.Update(func() {
+			co.sending = false
+			co.finished = true
+			a.deleteDraft(co.draftID)
+			a.dropComposeWindow()
+			a.status = "已发送"
+		})
+	}()
+}
+
+func parseAddresses(s string) ([]mail.Address, error) {
+	parts, err := netmail.ParseAddressList(strings.TrimSpace(s))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mail.Address, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, mail.Address{Name: p.Name, Email: p.Address})
+	}
+	return out, nil
+}
+
+func textToHTML(s string) string {
+	escaped := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+	return "<div style=\"white-space: pre-wrap\">" + strings.ReplaceAll(escaped, "\n", "<br>") + "</div>"
+}
+
+func errorsAs(err error, target **mail.PartialError) bool {
+	for err != nil {
+		if p, ok := err.(*mail.PartialError); ok {
+			*target = p
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+func replySubject(s string) string {
+	if strings.HasPrefix(strings.ToLower(s), "re:") {
+		return s
+	}
+	return "Re: " + s
+}
+
+func forwardSubject(s string) string {
+	if strings.HasPrefix(strings.ToLower(s), "fwd:") {
+		return s
+	}
+	return "Fwd: " + s
+}
+
+func quoteText(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i := range lines {
+		lines[i] = "> " + lines[i]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[strings.ToLower(s)] {
+			continue
+		}
+		seen[strings.ToLower(s)] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+var _ = fmt.Sprintf

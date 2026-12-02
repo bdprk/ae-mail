@@ -1,0 +1,14 @@
+/build/
+/.mygo/
+/.agents/
+/outbox/
+/HANDOFF.md
+
+mygo_windows_*.syso
+*.exe
+*.log
+.env
+*.key
+*.pem
+.DS_Store
+Thumbs.db
