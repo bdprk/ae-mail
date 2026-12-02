@@ -1,5 +1,7 @@
 # AE Mail
 
+[![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/ae-mail)
+
 AE Mail is a quiet, local-first desktop mail client for Windows, built with Go
 and [MyGo](https://github.com/egoist/mygo). It uses native MyGo UI rather than a
 bundled browser, keeps mail on the device, and talks IMAP and SMTP directly to
