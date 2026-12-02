@@ -99,19 +99,21 @@ func fromMailSummary(accountID string, m mail.MessageSummary) Message {
 		id = fmt.Sprintf("%s#%d", accountID, m.UID)
 	}
 	return Message{
-		ID:        id,
-		AccountID: accountID,
-		UID:       m.UID,
-		FromName:  displayNameOrAddress(m.From),
-		FromEmail: m.From.Email,
-		To:        to,
-		Cc:        cc,
-		Subject:   m.Subject,
-		Preview:   m.Preview,
-		Date:      m.Date,
-		Unread:    !m.Seen,
-		Starred:   m.Flagged,
-		HasFiles:  m.HasAttachments,
+		ID:         id,
+		AccountID:  accountID,
+		UID:        m.UID,
+		FromName:   displayNameOrAddress(m.From),
+		FromEmail:  m.From.Email,
+		To:         to,
+		Cc:         cc,
+		Subject:    m.Subject,
+		Preview:    m.Preview,
+		InReplyTo:  m.InReplyTo,
+		References: append([]string(nil), m.References...),
+		Date:       m.Date,
+		Unread:     !m.Seen,
+		Starred:    m.Flagged,
+		HasFiles:   m.HasAttachments,
 	}
 }
 

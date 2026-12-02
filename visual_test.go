@@ -57,6 +57,15 @@ func TestScreenshots(t *testing.T) {
 	saveTester(t, tt, dir+"/bulk.png")
 	a.selectedIDs.Clear()
 
+	a.messages = []Message{
+		{ID: "thread-a", AccountID: "demo", Folder: "inbox", UID: 21, FromName: "Ada", FromEmail: "ada@example.com", Subject: "Quarterly plan", Preview: "The first draft is attached.", Body: "The first draft is attached.", Date: time.Now().Add(-2 * time.Hour), Unread: true},
+		{ID: "thread-b", AccountID: "demo", Folder: "inbox", UID: 22, FromName: "Bo", FromEmail: "bo@example.com", Subject: "Re: Quarterly plan", Preview: "Looks good to me.", Body: "Looks good to me.", InReplyTo: "thread-a", References: []string{"thread-a"}, Date: time.Now().Add(-time.Hour)},
+	}
+	a.selected = 0
+	a.threadFocusID = ""
+	tt = ui.NewTester(a.view, 1280, 820)
+	saveTester(t, tt, dir+"/thread.png")
+
 	a.accounts = nil
 	a.activeAccount = ""
 	a.setup = newSetupState()

@@ -35,6 +35,26 @@ func (a *app) readingView(c *ui.Context) {
 			return
 		}
 
+		thread := []Message{*msg}
+		if a.threadView {
+			thread = a.threadMessagesFor(msg)
+			// A thread focus belongs to the conversation row it was chosen
+			// from; selecting another row starts at that row's latest message.
+			if a.threadAnchorID != msg.ID {
+				a.threadFocusID = ""
+			}
+			a.threadAnchorID = msg.ID
+			if a.threadFocusID != "" {
+				for i := range thread {
+					if thread[i].ID == a.threadFocusID {
+						msg = &thread[i]
+						break
+					}
+				}
+			}
+		} else {
+			a.threadFocusID = ""
+		}
 		if !isDraftMessage(*msg) {
 			// Mark read once per selection: marking a message unread again must
 			// not be undone by the next frame.
@@ -44,7 +64,7 @@ func (a *app) readingView(c *ui.Context) {
 			}
 			a.touchRead(msg)
 		}
-		a.readingHeader(c, msg)
+		a.readingHeader(c, msg, thread)
 		ui.Divider(c)
 		if !isDraftMessage(*msg) && msg.Body == "" && msg.HTML == "" && msg.AccountID != "demo" {
 			a.ensureBody(msg)
@@ -473,12 +493,24 @@ func safeAttachmentName(name string) string {
 	return strings.NewReplacer("<", "_", ">", "_", ":", "_", `"`, "_", "/", "_", `\`, "_", "|", "_", "?", "_", "*", "_").Replace(name)
 }
 
-func (a *app) readingHeader(c *ui.Context, msg *Message) {
+func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 	t := c.Theme()
 	draft := isDraftMessage(*msg)
 	ui.Column(c).Padding(20, 24, 16, 28).Gap(14).Children(func() {
 		ui.Row(c).AlignItems(ui.Start).Gap(12).Children(func() {
 			ui.Text(c, msg.Subject).FontSize(20).Bold().Wrap().Grow(1)
+			if a.threadView && len(thread) > 1 {
+				ui.MenuButton(c, fmt.Sprintf("对话 %d 封", len(thread)), func(m *ui.Menu) {
+					for _, tm := range thread {
+						tm := tm
+						label := fmt.Sprintf("%s · %s", tm.FromName, formatListTime(tm.Date))
+						if m.Item(label).Checked(tm.ID == msg.ID).Chosen() {
+							a.threadFocusID = tm.ID
+							a.refresh()
+						}
+					}
+				}).FontSize(11)
+			}
 			if draft {
 				if ui.PrimaryButton(c, "继续编辑").Clicked() {
 					a.openDraftMessage(msg)

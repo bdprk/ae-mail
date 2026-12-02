@@ -7,6 +7,9 @@ the user's mail provider.
 
 ## What it does
 
+- Conversation view groups replies into one row by `Message-ID`,
+  `In-Reply-To`, and `References`; the reading pane can open any earlier
+  message in the thread.
 - Multiple accounts with a unified inbox, per-account badges, and account
   switching.
 - One-step sign-in: enter the mailbox address and password, and AE Mail
@@ -130,11 +133,12 @@ tools/icon/                                               application icon gener
 
 ## Status
 
-AE Mail 1.0.6 is a working native client: one-step account sign-in, automatic
-server discovery, IMAP sync, local cache and search, rich native reading, drafting, outbox
-delivery, SMTP sending, attachments when composing, unified inbox, the NSIS
-installer, and signed in-app updates from GitHub Releases are in place. Downloads
-and the update feed live at https://github.com/bdprk/ae-mail.
+AE Mail 1.0.7 is a working native client: one-step account sign-in, automatic
+server discovery, IMAP sync, local cache and search, conversation view, rich
+native reading, drafting, outbox delivery, SMTP sending, attachments when
+composing, unified inbox, the NSIS installer, and signed in-app updates from
+GitHub Releases are in place. Downloads and the update feed live at
+https://github.com/bdprk/ae-mail.
 
 The installer is not signed with a publicly trusted code-signing certificate
 yet, so Windows SmartScreen will warn on first launch; verify the SHA-256 on

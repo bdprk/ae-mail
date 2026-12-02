@@ -617,7 +617,40 @@ func (a *app) settingsView(c *ui.Context) {
 				if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
 					a.applyTheme()
 					a.saveState()
-					a.win.Invalidate()
+					a.refresh()
+				}
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "会话视图").FontSize(12)
+					ui.Text(c, "把同一主题的往来邮件合并成一行").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+					if ui.Switch(c, &a.threadView).Changed() {
+						a.selected = 0
+						a.selectedIDs.Clear()
+						a.refresh()
+					}
+				})
+			})
+		})
+		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
+			ui.Column(c).Gap(8).Children(func() {
+				ui.Text(c, "快捷键").FontSize(14).Bold()
+				ui.Text(c, "在邮件列表或阅读窗格中使用。").FontSize(11.5).TextColor(t.TextMuted)
+				for _, row := range [][2]string{
+					{"J / K", "下一封 / 上一封"},
+					{"C", "写邮件"},
+					{"R / A", "回复 / 全部回复"},
+					{"F", "转发"},
+					{"E", "归档"},
+					{"Shift + 3", "删除"},
+					{"S", "星标"},
+					{"/", "聚焦搜索"},
+					{"Ctrl + N", "写邮件"},
+					{"Ctrl + R", "同步"},
+				} {
+					row := row
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, row[0]).FontSize(11.5).Bold().Width(90)
+						ui.Text(c, row[1]).FontSize(11.5).TextColor(t.TextMuted)
+					})
 				}
 			})
 		})

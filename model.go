@@ -48,23 +48,27 @@ type Attachment struct {
 
 // Message is the data the list and the reading pane show.
 type Message struct {
-	ID          string
-	AccountID   string
-	Folder      string
-	UID         uint32
-	FromName    string
-	FromEmail   string
-	To          []string
-	Cc          []string
-	Subject     string
-	Preview     string
-	Body        string
-	HTML        string
-	Attachments []Attachment
-	Date        time.Time
-	Unread      bool
-	Starred     bool
-	HasFiles    bool
+	ID           string
+	AccountID    string
+	Folder       string
+	UID          uint32
+	FromName     string
+	FromEmail    string
+	To           []string
+	Cc           []string
+	Subject      string
+	Preview      string
+	Body         string
+	HTML         string
+	InReplyTo    string
+	References   []string
+	Attachments  []Attachment
+	Date         time.Time
+	Unread       bool
+	Starred      bool
+	HasFiles     bool
+	ThreadCount  int
+	ThreadUnread int
 }
 
 func demoAccounts() []Account {

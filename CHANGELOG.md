@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.7
+
+- Conversation view: replies are grouped into one row by `Message-ID`,
+  `In-Reply-To`, and `References`, with a normalized-subject fallback for mail
+  whose thread headers are missing.
+- Each conversation row shows the latest sender, snippet, unread state,
+  attachment marker, and message count; the reading pane offers a
+  "conversation" menu to open any earlier message.
+- Conversation view can be switched off in Settings; bulk actions still work
+  on the rows the list shows.
+
 ## 1.0.6
 
 - Five-second undo-send window: the message waits in the outbox and can be

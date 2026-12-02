@@ -11,7 +11,7 @@ import (
 func (a *app) messageListView(c *ui.Context) {
 	t := c.Theme()
 	a.ensureSearch()
-	msgs := a.visibleMessages()
+	msgs := a.displayedMessages()
 	if a.search != a.lastSearch || a.filter != a.lastFilter {
 		a.lastSearch, a.lastFilter = a.search, a.filter
 		a.selectedIDs.Clear()
@@ -152,6 +152,9 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 					if label := a.accountLabel(m.AccountID); label != "" {
 						ui.Text(rc, label).FontSize(10.5).TextColor(textSub).SingleLine()
 					}
+				}
+				if m.ThreadCount > 1 {
+					ui.Text(rc, fmt.Sprintf("%d 封", m.ThreadCount)).FontSize(10.5).TextColor(textSub)
 				}
 				ui.Text(rc, formatListTime(m.Date)).FontSize(11.5).TextColor(textSub)
 			})

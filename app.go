@@ -30,11 +30,14 @@ type app struct {
 	selectedIDs ui.Selection[string]
 	list        ui.ListState
 
-	search      string
-	filter      int
-	lastSearch  string
-	lastFilter  int
-	focusSearch bool
+	search         string
+	filter         int
+	lastSearch     string
+	lastFilter     int
+	focusSearch    bool
+	threadView     bool
+	threadFocusID  string
+	threadAnchorID string
 
 	sidebarWidth float32
 	listWidth    float32
@@ -101,6 +104,7 @@ func newApp() *app {
 		loadingAttachments: map[string]bool{},
 		bodyErr:            map[string]string{},
 		richBody:           true,
+		threadView:         true,
 		remoteImages:       map[string]bool{},
 		remoteHTML:         map[string]string{},
 		loadingRemote:      map[string]bool{},
@@ -465,7 +469,7 @@ func (a *app) visibleMessages() []Message {
 }
 
 func (a *app) selectedMessage() *Message {
-	msgs := a.visibleMessages()
+	msgs := a.displayedMessages()
 	if a.selected < 0 || a.selected >= len(msgs) {
 		return nil
 	}
@@ -473,7 +477,7 @@ func (a *app) selectedMessage() *Message {
 }
 
 func (a *app) moveSelection(delta int) {
-	msgs := a.visibleMessages()
+	msgs := a.displayedMessages()
 	if len(msgs) == 0 {
 		return
 	}
@@ -491,7 +495,7 @@ func (a *app) moveSelection(delta int) {
 }
 
 func (a *app) toggleStar(i int) {
-	msgs := a.visibleMessages()
+	msgs := a.displayedMessages()
 	if i < 0 || i >= len(msgs) {
 		return
 	}

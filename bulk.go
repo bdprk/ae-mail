@@ -90,7 +90,7 @@ func (a *app) selectedMessages() []Message {
 	if len(ids) == 0 {
 		return nil
 	}
-	msgs := a.visibleMessages()
+	msgs := a.displayedMessages()
 	out := make([]Message, 0, len(ids))
 	for _, msg := range msgs {
 		if ids[msg.ID] {
