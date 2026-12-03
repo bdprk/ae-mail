@@ -352,20 +352,7 @@ func (a *app) sidebarView(c *ui.Context) {
 		})
 		a.accountHeader(c)
 
-		if ui.Sidebar(c, &a.folder, func() {
-			ui.SidebarSection(c, "邮箱", nil, func() {
-				for _, f := range a.folders {
-					item := ui.SidebarItem(c, f.ID, icon(f.Icon), f.Name)
-					if f.Unread > 0 {
-						item.Children(func() {
-							ui.Badge(c, fmt.Sprint(f.Unread))
-						})
-					}
-				}
-			})
-		}).Grow(1).Changed() {
-			a.onFolderChanged()
-		}
+		a.foldersView(c)
 
 		ui.Divider(c)
 		if a.outboxCount > 0 {
@@ -407,6 +394,104 @@ func (a *app) sidebarView(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// foldersView draws the mailboxes with one selection pill that travels
+// between them, rather than each row painting its own highlight.
+func (a *app) foldersView(c *ui.Context) {
+	t := c.Theme()
+	const rowH, gap float32 = 32, 2
+	list := ui.Column(c).FillWidth().Grow(1).Gap(gap).Focusable().Role(ui.RoleTree).Label("邮箱")
+	if list.Shortcut(0, ui.KeyDown) {
+		a.stepFolder(1)
+	}
+	if list.Shortcut(0, ui.KeyUp) {
+		a.stepFolder(-1)
+	}
+	if list.Shortcut(0, ui.KeyHome) {
+		a.chooseFolderIndex(0)
+	}
+	if list.Shortcut(0, ui.KeyEnd) {
+		a.chooseFolderIndex(len(a.folders) - 1)
+	}
+
+	chosen := 0
+	for i := range a.folders {
+		if a.folders[i].ID == a.folder {
+			chosen = i
+		}
+	}
+	top := list.AnimateTo("folder-pill", float32(chosen)*(rowH+gap), motionExpandAnim())
+	stretch := pillStretch(list.Velocity("folder-pill"), 6)
+	pillColor := t.Surface
+	if t.Dark {
+		pillColor = t.SurfacePressed
+	}
+	list.Children(func() {
+		ui.Box(c).Absolute().Left(0).Right(0).Top(top).Height(rowH + stretch).Radius(8).
+			Background(pillColor).ZIndex(0)
+		for _, f := range a.folders {
+			f := f
+			selected := f.ID == a.folder
+			row := ui.ButtonBase(c).Label(f.Name).FillWidth().Height(rowH).Padding(0, 10).
+				Radius(8).Gap(8).AlignItems(ui.Center).ZIndex(1).Role(ui.RoleTreeItem).TabStop(false)
+			if row.Shortcut(0, ui.KeyDown) {
+				a.stepFolder(1)
+			}
+			if row.Shortcut(0, ui.KeyUp) {
+				a.stepFolder(-1)
+			}
+			fg := t.TextMuted
+			if selected || row.Hovered() {
+				fg = t.Text
+			}
+			row.Children(func() {
+				ui.Icon(c, icon(f.Icon)).FontSize(15).TextColor(fg)
+				text := ui.Text(c, f.Name).FontSize(13.5).TextColor(fg).Grow(1).SingleLine()
+				if selected {
+					text.Bold()
+				}
+				if f.Unread > 0 {
+					ui.Badge(c, fmt.Sprint(f.Unread))
+				}
+			})
+			if row.Clicked() {
+				a.chooseFolder(f.ID)
+			}
+		}
+	})
+}
+
+// chooseFolder shows another mailbox, as a click on it does.
+func (a *app) chooseFolder(id string) {
+	if id == a.folder {
+		return
+	}
+	a.folder = id
+	a.onFolderChanged()
+	a.refresh()
+}
+
+func (a *app) chooseFolderIndex(i int) {
+	if i < 0 || i >= len(a.folders) {
+		return
+	}
+	a.chooseFolder(a.folders[i].ID)
+}
+
+// stepFolder moves the choice by d mailboxes, as the arrows do.
+func (a *app) stepFolder(d int) {
+	if len(a.folders) == 0 {
+		return
+	}
+	chosen := 0
+	for i := range a.folders {
+		if a.folders[i].ID == a.folder {
+			chosen = i
+		}
+	}
+	chosen = max(0, min(chosen+d, len(a.folders)-1))
+	a.chooseFolderIndex(chosen)
 }
 
 func (a *app) accountHeader(c *ui.Context) {
@@ -720,7 +805,7 @@ func (a *app) onFolderChanged() {
 	a.selected = 0
 	if acc.ID == "demo" {
 		a.messages = demoMessages()
-		a.win.Invalidate()
+		a.refresh()
 		return
 	}
 	switch a.folder {
@@ -728,18 +813,18 @@ func (a *app) onFolderChanged() {
 		// Local views: drafts live in the cache, starred spans every folder.
 		a.loadCachedMessages(a.folder)
 		a.status = "本地缓存"
-		a.win.Invalidate()
+		a.refresh()
 		return
 	case "unified":
 		a.loadCachedMessages("unified")
 		a.status = "本地缓存"
-		a.win.Invalidate()
+		a.refresh()
 		go a.syncUnified()
 		return
 	}
 	// Show what we have on disk, then refresh from the server.
 	if a.loadCachedMessages(a.folder) {
-		a.win.Invalidate()
+		a.refresh()
 	}
 	go a.loadFolder(a.folder)
 }

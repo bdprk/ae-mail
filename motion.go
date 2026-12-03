@@ -52,3 +52,26 @@ func hoverPose(el ui.Element, hovered bool) {
 	}
 	el.AnimatePose(p, motionAnim(motionFast))
 }
+
+// motionExpandEase is the design system's expansion curve: it leaves fast
+// and settles slowly, so a panel or a pill arrives without a bounce.
+var motionExpandEase = ui.CubicBezier(0.32, 0.72, 0, 1)
+
+// motionExpandAnim is the desktop duration of an expansion: two thirds of
+// the phone's 450ms.
+func motionExpandAnim() ui.Animation {
+	return ui.Animation{Duration: 300 * time.Millisecond, Ease: motionExpandEase}
+}
+
+// pillStretch is how much a pill widens while it travels, by its speed, so
+// its leading edge leads and its trailing edge follows.
+func pillStretch(velocity float32, max float32) float32 {
+	if velocity < 0 {
+		velocity = -velocity
+	}
+	s := velocity * 0.02
+	if s > max {
+		s = max
+	}
+	return s
+}

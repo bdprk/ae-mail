@@ -32,7 +32,6 @@ func (a *app) readingView(c *ui.Context) {
 					ui.Icon(c, icon("mail")).FontSize(28).TextColor(t.TextMuted)
 				})
 				ui.Text(c, "选择一封邮件开始阅读").FontSize(15).TextColor(t.TextMuted)
-				ui.Text(c, "邮件会缓存到本机，离线也能查看").FontSize(12).TextColor(t.TextMuted)
 			})
 			enterPose(c, empty, "reader-empty", 6)
 			return
@@ -737,7 +736,7 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) ui.El
 		// long subject wraps naturally instead of being squeezed into a column
 		// one word wide by the toolbar.
 		ui.Row(c).AlignItems(ui.Start).Gap(10).Children(func() {
-			ui.Text(c, msg.Subject).FontSize(19).Bold().Wrap().Grow(1)
+			ui.Text(c, msg.Subject).FontSize(18).Bold().Wrap().Grow(1)
 			if a.threadView && len(thread) > 1 {
 				ui.MenuButton(c, fmt.Sprintf("对话 %d 封", len(thread)), func(m *ui.Menu) {
 					for _, tm := range thread {

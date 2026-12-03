@@ -49,7 +49,7 @@ func (a *app) messageListView(c *ui.Context) {
 						}
 					}
 				}
-				ui.Text(c, title).FontSize(20).Bold().SingleLine()
+				ui.Text(c, title).FontSize(18).Bold().SingleLine()
 				if a.searching {
 					ui.Text(c, "搜索中…").FontSize(12).TextColor(t.TextMuted)
 				} else {
@@ -78,12 +78,7 @@ func (a *app) messageListView(c *ui.Context) {
 					}).FontSize(11)
 				}
 			})
-			ui.Row(c).Children(func() {
-				if ui.Segmented(c, &a.filter, "全部", "未读", "星标", "附件").Changed() {
-					a.selected = 0
-					a.selectedIDs.Clear()
-				}
-			})
+			a.filterControl(c)
 		})
 		enterPose(c, head, "list-head-"+a.folder, 4)
 		ui.Divider(c)
@@ -123,6 +118,44 @@ func (a *app) messageListView(c *ui.Context) {
 			a.messageRow(row, msgs)
 		})
 		enterPose(c, list, fmt.Sprintf("list-%s-%d", a.folder, a.filter), 6)
+	})
+}
+
+// filterControl is the list's view switch: one pill travels under the chosen
+// label, instead of each label painting a highlight of its own.
+func (a *app) filterControl(c *ui.Context) {
+	t := c.Theme()
+	labels := []string{"全部", "未读", "星标", "附件"}
+	const segW, segH, gap float32 = 56, 28, 2
+	seg := ui.SegmentedBase(c, &a.filter, len(labels))
+	track := seg.Track
+	track.Shrink(0).Padding(2).Gap(gap).Radius(9).Background(t.SurfaceHover).Label("筛选")
+	if track.Changed() {
+		a.selected = 0
+		a.selectedIDs.Clear()
+	}
+	x := track.AnimateTo("filter-pill", float32(a.filter)*(segW+gap), motionExpandAnim())
+	stretch := pillStretch(track.Velocity("filter-pill"), 7)
+	pillColor := t.Surface
+	if t.Dark {
+		pillColor = t.SurfacePressed
+	}
+	track.Children(func() {
+		ui.Box(c).Absolute().Left(2 + x - stretch/2).Top(2).Width(segW + stretch).Height(segH).
+			Radius(7).Background(pillColor).ZIndex(0)
+		for i, label := range labels {
+			s := seg.Segment(i).Width(segW).Height(segH).Center().Radius(7).ZIndex(1)
+			fg := t.TextMuted
+			if i == a.filter || s.Hovered() {
+				fg = t.Text
+			}
+			s.Children(func() {
+				text := ui.Text(c, label).FontSize(13).TextColor(fg)
+				if i == a.filter {
+					text.Bold()
+				}
+			})
+		}
 	})
 }
 
