@@ -117,7 +117,7 @@ func (a *app) messageListView(c *ui.Context) {
 		list := ui.List(c, &a.list, len(msgs)).Grow(1).Rows(func(row ui.ListRow) {
 			a.messageRow(row, msgs)
 		})
-		enterPose(c, list, fmt.Sprintf("list-%s-%d", a.folder, a.filter), 6)
+		enterPose(c, list, fmt.Sprintf("list-%s-%d-%d-%t", a.folder, a.filter, len(msgs), a.isSearching()), 6)
 	})
 }
 

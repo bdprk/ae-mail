@@ -122,7 +122,7 @@ func (a *app) readingView(c *ui.Context) {
 				a.attachmentsView(c, msg)
 			}
 		})
-		enterPose(c, body, msg.ID+"|body", 8)
+		enterPose(c, body, fmt.Sprintf("%s|body|%t", msg.ID, a.richBody), 8)
 		if !isDraftMessage(*msg) {
 			a.quickReplyBar(c, msg)
 		}
