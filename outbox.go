@@ -157,8 +157,9 @@ func (a *app) sendUndoBar(c *ui.Context) {
 	if remaining < 1 {
 		remaining = 1
 	}
-	ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center).
-		Background(ui.RGBA(47, 111, 237, 0.10)).Children(func() {
+	bar := ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center).
+		Background(ui.RGBA(47, 111, 237, 0.10))
+	bar.Children(func() {
 		ui.Icon(c, icon("send")).FontSize(13).TextColor(t.Accent)
 		ui.Text(c, fmt.Sprintf("%d 秒后发送「%s」", remaining, truncate(a.sendUndo.subject, 22))).
 			FontSize(11.5).TextColor(t.Text).Grow(1).SingleLine()
@@ -166,6 +167,7 @@ func (a *app) sendUndoBar(c *ui.Context) {
 			a.undoPendingSend()
 		}
 	})
+	enterPose(c, bar, "send-undo-bar", 4)
 }
 
 // retryOutbox sends what the queue holds and can send now.

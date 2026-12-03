@@ -114,7 +114,8 @@ func (a *app) setupView(c *ui.Context) {
 			return
 		}
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).Width(940).Margin(0, ui.Auto).AlignItems(ui.Center).Padding(28, 20, 48, 20).Gap(18).Children(func() {
+			stepCol := ui.Column(c).Width(940).Margin(0, ui.Auto).AlignItems(ui.Center).Padding(28, 20, 48, 20).Gap(18)
+			stepCol.Children(func() {
 				if s.mode == setupSettings {
 					a.settingsView(c)
 					return
@@ -125,16 +126,18 @@ func (a *app) setupView(c *ui.Context) {
 				}
 				a.setupResultStep(c)
 			})
+			enterPose(c, stepCol, fmt.Sprintf("setup-step-%d-%d", s.mode, s.step), 6)
 		})
 	})
 }
 
 func (a *app) setupBrand(c *ui.Context) {
 	brand := ui.Column(c).AlignItems(ui.Center).Gap(8)
-	brand.Opacity(brand.AnimateTo("setup-brand-in", 1, ui.Animation{Duration: 240 * time.Millisecond, NonMotion: true})).Children(func() {
+	brand.Children(func() {
 		ui.Image(c, logoBitmap).Size(58, 58).Radius(15)
 		ui.Text(c, "AE Mail").FontSize(24).Bold()
 	})
+	enterPose(c, brand, "setup-brand", 8)
 }
 
 func (a *app) setupTopBar(c *ui.Context) {

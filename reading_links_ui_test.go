@@ -48,6 +48,8 @@ func TestRightClickUsesTheLinkUnderThePointer(t *testing.T) {
 	a := linkProbeApp(t)
 	tt := ui.NewTester(a.view, 1000, 800)
 	tt.Frame()
+	// Let the reader's entrance motion settle before reading coordinates.
+	tt.Advance(time.Second)
 	seen := map[string]float32{}
 	for y := 200; y < 400 && len(seen) < 2; y += 4 {
 		for x := 540; x < 980; x += 4 {

@@ -147,6 +147,9 @@ func TestScreenshots(t *testing.T) {
 
 func saveTester(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
+	// Let the entrance motion settle, so a screenshot shows the screen at
+	// rest.
+	tt.Advance(500 * time.Millisecond)
 	f, err := os.Create(name)
 	if err != nil {
 		t.Fatal(err)

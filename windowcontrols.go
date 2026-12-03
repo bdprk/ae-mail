@@ -104,8 +104,8 @@ func (a *app) captionButton(c *ui.Context, iconName, label string, danger, snapL
 	if snapLayouts {
 		b.MaximizeButton()
 	}
-	b.Background(bg).Radius(4).Children(func() {
-		ui.Icon(c, icon(iconName)).FontSize(12).TextColor(fg)
+	b.Background(b.AnimateColor("caption-bg", bg, motionAnim(motionFast))).Radius(4).Children(func() {
+		ui.Icon(c, icon(iconName)).FontSize(12).TextColor(b.AnimateColor("caption-fg", fg, motionAnim(motionFast)))
 	})
 	if b.Clicked() {
 		action()

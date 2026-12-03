@@ -20,16 +20,19 @@ func (a *app) bulkBar(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(6, 16).Gap(2).AlignItems(ui.Center).
-		Background(ui.RGBA(47, 111, 237, 0.08)).Children(func() {
+	bar := ui.Row(c).FillWidth().Padding(6, 16).Gap(2).AlignItems(ui.Center).
+		Background(ui.RGBA(47, 111, 237, 0.08))
+	bar.Children(func() {
 		ui.Text(c, fmt.Sprintf("已选 %d 封", n)).FontSize(11.5).Bold().SingleLine().Width(62)
 		ui.Spacer(c)
 		a.bulkIconButton(c, "check", "标记已读", func() { a.bulkSeen(true) })
 		a.bulkIconButton(c, "mail", "标记未读", func() { a.bulkSeen(false) })
 		star := ui.ButtonBase(c).Label("星标").Tooltip("星标").Width(28).Height(26).Center()
+		starBg := ui.Transparent
 		if star.Hovered() {
-			star.Background(t.SurfaceHover)
+			starBg = t.SurfaceHover
 		}
+		star.Background(star.AnimateColor("bulk-star-bg", starBg, motionAnim(motionFast)))
 		star.Radius(5).Children(func() {
 			ui.Icon(c, icon("star")).FontSize(13).TextColor(t.TextMuted)
 		})
@@ -44,9 +47,11 @@ func (a *app) bulkBar(c *ui.Context) {
 		a.bulkIconButton(c, "archive", "归档", func() { a.bulkMove("archive") })
 		a.bulkIconButton(c, "trash-2", "删除", func() { a.bulkMove("trash") })
 		move := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(28).Height(26).Center()
+		moveBg := ui.Transparent
 		if move.Hovered() {
-			move.Background(t.SurfaceHover)
+			moveBg = t.SurfaceHover
 		}
+		move.Background(move.AnimateColor("bulk-move-bg", moveBg, motionAnim(motionFast)))
 		move.Radius(5).Children(func() {
 			ui.Icon(c, icon("folder")).FontSize(13).TextColor(t.TextMuted)
 		})
@@ -66,14 +71,17 @@ func (a *app) bulkBar(c *ui.Context) {
 			a.refresh()
 		})
 	})
+	enterPose(c, bar, "bulk-bar", 4)
 }
 
 func (a *app) bulkIconButton(c *ui.Context, iconName, label string, fn func()) {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(28).Height(26).Center()
+	bg := ui.Transparent
 	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		bg = t.SurfaceHover
 	}
+	b.Background(b.AnimateColor("bulk-action-bg", bg, motionAnim(motionFast)))
 	b.Radius(5).Children(func() {
 		ui.Icon(c, icon(iconName)).FontSize(13).TextColor(t.TextMuted)
 	})

@@ -327,7 +327,8 @@ func (a *app) composeView(c *ui.Context) {
 		})
 
 		ui.Scroll(c).Fill().Children(func() {
-			ui.Column(c).Padding(24, 24).Gap(12).Children(func() {
+			form := ui.Column(c).Padding(24, 24).Gap(12)
+			form.Children(func() {
 				a.composeField(c, "发件人", co.accountEmail())
 				a.composeInput(c, "收件人", &co.to, "name@example.com")
 				if co.showCc {
@@ -381,6 +382,7 @@ func (a *app) composeView(c *ui.Context) {
 					ui.Text(c, co.attachmentErr).FontSize(12).TextColor(t.Danger)
 				}
 			})
+			enterPose(c, form, "compose-form", 6)
 		})
 	})
 

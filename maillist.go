@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -37,7 +36,8 @@ func (a *app) messageListView(c *ui.Context) {
 	a.list.Selected = &a.selected
 
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Padding(18, 20, 10, 20).Gap(9).Children(func() {
+		head := ui.Column(c).Padding(18, 20, 10, 20).Gap(9)
+		head.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 				title := "收件箱"
 				if strings.TrimSpace(a.search) != "" {
@@ -64,6 +64,7 @@ func (a *app) messageListView(c *ui.Context) {
 				}
 			})
 		})
+		enterPose(c, head, "list-head-"+a.folder, 4)
 		ui.Divider(c)
 		a.sendUndoBar(c)
 		a.undoBar(c)
@@ -72,7 +73,8 @@ func (a *app) messageListView(c *ui.Context) {
 		if len(msgs) == 0 {
 			iconName, empty, hint := emptyListState(a.folder, a.search, a.filter)
 			hasSearch := strings.TrimSpace(a.search) != ""
-			ui.Column(c).Fill().Center().Padding(24).Gap(10).Children(func() {
+			emptyCol := ui.Column(c).Fill().Center().Padding(24).Gap(10)
+			emptyCol.Children(func() {
 				ui.Box(c).Size(56, 56).Radius(16).Background(t.SurfaceHover).Center().Children(func() {
 					ui.Icon(c, icon(iconName)).FontSize(24).TextColor(t.TextMuted)
 				})
@@ -92,13 +94,14 @@ func (a *app) messageListView(c *ui.Context) {
 					}
 				}
 			})
+			enterPose(c, emptyCol, fmt.Sprintf("empty-%s-%d", a.folder, a.filter), 4)
 			return
 		}
 
 		list := ui.List(c, &a.list, len(msgs)).Grow(1).Rows(func(row ui.ListRow) {
 			a.messageRow(row, msgs)
 		})
-		list.Opacity(list.AnimateTo(fmt.Sprintf("list-%s-%d", a.folder, a.filter), 1, ui.Animation{Duration: 180 * time.Millisecond, NonMotion: true}))
+		enterPose(c, list, fmt.Sprintf("list-%s-%d", a.folder, a.filter), 6)
 	})
 }
 
@@ -201,7 +204,9 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 	textSub := t.TextMuted
 
 	rowEl := ui.Row(rc).FillWidth().Padding(12, 14, 12, 14).Gap(10).AlignItems(ui.Start)
-	rowEl.Background(rowEl.AnimateColor("row-bg", bg, ui.Animation{Duration: 150 * time.Millisecond})).Children(func() {
+	rowEl.Background(rowEl.AnimateColor("row-bg", bg, motionAnim(motionFast)))
+	hoverPose(rowEl, row.Hovered() && !selected)
+	rowEl.Children(func() {
 		// Unread dot
 		if m.Unread {
 			ui.Box(rc).Size(7, 7).Radius(4).Background(t.Accent).Margin(7, 0, 0, 0)

@@ -26,13 +26,15 @@ func (a *app) readingView(c *ui.Context) {
 	ui.Column(c).Fill().Background(t.Surface).Children(func() {
 		msg := a.selectedMessage()
 		if msg == nil {
-			ui.Column(c).Fill().Center().Gap(10).Children(func() {
+			empty := ui.Column(c).Fill().Center().Gap(10)
+			empty.Children(func() {
 				ui.Box(c).Size(64, 64).Radius(20).Background(t.SurfaceHover).Center().Children(func() {
 					ui.Icon(c, icon("mail")).FontSize(28).TextColor(t.TextMuted)
 				})
 				ui.Text(c, "选择一封邮件开始阅读").FontSize(15).TextColor(t.TextMuted)
 				ui.Text(c, "邮件会缓存到本机，离线也能查看").FontSize(12).TextColor(t.TextMuted)
 			})
+			enterPose(c, empty, "reader-empty", 6)
 			return
 		}
 
@@ -75,7 +77,7 @@ func (a *app) readingView(c *ui.Context) {
 			}
 			a.touchRead(msg)
 		}
-		a.readingHeader(c, msg, thread)
+		enterPose(c, a.readingHeader(c, msg, thread), msg.ID+"|header", 6)
 		ui.Divider(c)
 		if a.threadView && len(thread) > 1 {
 			a.threadCardsView(c, msg, thread)
@@ -121,7 +123,7 @@ func (a *app) readingView(c *ui.Context) {
 				a.attachmentsView(c, msg)
 			}
 		})
-		body.Opacity(body.AnimateTo("read-body-"+msg.ID, 1, ui.Animation{Duration: 200 * time.Millisecond, NonMotion: true}))
+		enterPose(c, body, msg.ID+"|body", 8)
 		if !isDraftMessage(*msg) {
 			a.quickReplyBar(c, msg)
 		}
@@ -460,7 +462,9 @@ func (a *app) attachmentsView(c *ui.Context, msg *Message) {
 				if card.Hovered() {
 					bg = t.SurfacePressed
 				}
-				card.Background(card.AnimateColor("attach-bg-"+att.Filename, bg, ui.Animation{Duration: 120 * time.Millisecond})).Children(func() {
+				card.Background(card.AnimateColor("attach-bg-"+att.Filename, bg, motionAnim(motionStandard)))
+				hoverPose(card, card.Hovered())
+				card.Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(28, 28).Radius(7).Background(t.Surface).Center().Children(func() {
 							ui.Icon(c, icon(attachmentIcon(att))).FontSize(14).TextColor(t.TextMuted)
@@ -724,10 +728,11 @@ func writeAttachmentTemp(att Attachment) (string, error) {
 	return path, nil
 }
 
-func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
+func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) ui.Element {
 	t := c.Theme()
 	draft := isDraftMessage(*msg)
-	ui.Column(c).Padding(20, 24, 14, 28).Gap(12).Children(func() {
+	hdr := ui.Column(c).Padding(20, 24, 14, 28).Gap(12)
+	hdr.Children(func() {
 		// The subject gets the full width. Actions live on their own row so a
 		// long subject wraps naturally instead of being squeezed into a column
 		// one word wide by the toolbar.
@@ -805,6 +810,7 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) {
 			}
 		})
 	})
+	return hdr
 }
 
 func (a *app) isThreadExpanded(anchorID string) bool {
@@ -898,7 +904,9 @@ func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
 		bg = t.SurfaceHover
 	}
 	animKey := fmt.Sprintf("thread-card-%s-%d", tm.ID, index)
-	card.Background(card.AnimateColor(animKey, bg, ui.Animation{Duration: 120 * time.Millisecond})).
+	card.Background(card.AnimateColor(animKey, bg, motionAnim(motionFast)))
+	hoverPose(card, card.Hovered())
+	card.
 		Children(func() {
 			ui.Avatar(c, msgAvatarName(tm), nil).Size(24, 24)
 			nameColor := t.Text.Mix(t.TextMuted, 0.32)
@@ -928,9 +936,11 @@ func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
 // readingAction is a compact icon button for the reader's action row.
 func (a *app) readingAction(c *ui.Context, iconName, label string, color ui.Color, fn func()) {
 	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(30).Height(30).Center().Radius(7)
+	bg := ui.Transparent
 	if b.Hovered() {
-		b.Background(c.Theme().SurfaceHover)
+		bg = c.Theme().SurfaceHover
 	}
+	b.Background(b.AnimateColor("reading-action-bg", bg, motionAnim(motionFast)))
 	b.Children(func() {
 		ui.Icon(c, icon(iconName)).FontSize(15).TextColor(color)
 	})
@@ -943,9 +953,11 @@ func (a *app) readingAction(c *ui.Context, iconName, label string, color ui.Colo
 // reader actions instead of adding a text button to the row.
 func (a *app) readingMoveAction(c *ui.Context, msg *Message) {
 	b := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(30).Height(30).Center().Radius(7)
+	bg := ui.Transparent
 	if b.Hovered() {
-		b.Background(c.Theme().SurfaceHover)
+		bg = c.Theme().SurfaceHover
 	}
+	b.Background(b.AnimateColor("reading-action-bg", bg, motionAnim(motionFast)))
 	b.Children(func() {
 		ui.Icon(c, icon("folder")).FontSize(15).TextColor(c.Theme().Text)
 	})

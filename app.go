@@ -215,7 +215,8 @@ func (a *app) errorBanner(c *ui.Context) {
 		// Another message replaced the failure the hint was written for.
 		hint = nil
 	}
-	ui.Column(c).Padding(14, 8).Gap(4).Background(ui.RGBA(214, 69, 69, 0.10)).Children(func() {
+	banner := ui.Column(c).Padding(14, 8).Gap(4).Background(ui.RGBA(214, 69, 69, 0.10))
+	banner.Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
 			ui.Text(c, a.err).FontSize(12).TextColor(t.Danger).Grow(1).Wrap()
@@ -241,6 +242,7 @@ func (a *app) errorBanner(c *ui.Context) {
 			}
 		}
 	})
+	enterPose(c, banner, a.err, 4)
 }
 
 func (a *app) handleShortcuts(c *ui.Context) {
@@ -381,12 +383,13 @@ func (a *app) sidebarView(c *ui.Context) {
 			if a.syncing {
 				dot = t.Warning
 			}
-			ui.Box(c).Size(7, 7).Radius(4).Background(dot)
+			dotEl := ui.Box(c).Size(7, 7).Radius(4)
+			dotEl.Background(dotEl.AnimateColor("status-dot", dot, motionAnim(motionStandard)))
 			text := a.status
 			if a.syncing {
 				text = "正在同步…"
 			}
-			ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Grow(1)
+			enterPose(c, ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Grow(1), text, 2)
 			if ui.Button(c, "").Label("同步").Tooltip("同步邮件").Children(func() {
 				spin := ui.Icon(c, icon("refresh-cw")).FontSize(15)
 				if a.syncing {
