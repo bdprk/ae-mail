@@ -247,6 +247,15 @@ func sanitizeEmailHTML(s string) string {
 				if key == "" || strings.HasPrefix(key, "on") || key == "srcdoc" || key == "formaction" {
 					continue
 				}
+				if key == "href" {
+					// Read the link the way a browser does, so spaces, line
+					// breaks and angle brackets around it do not make it
+					// unopenable.
+					attr.Val = normalizeEmailLink(attr.Val)
+					if attr.Val == "" {
+						continue
+					}
+				}
 				if !isSafeAttributeURI(key, attr.Val) {
 					continue
 				}

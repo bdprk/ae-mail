@@ -257,6 +257,13 @@ func (a *app) plainBodyView(c *ui.Context, msg *Message) {
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).MaxWidth(760).Padding(24, 28).Gap(14).Children(func() {
 			body := strings.ReplaceAll(msg.Body, "\r\n", "\n")
+			if strings.TrimSpace(body) == "" && strings.TrimSpace(msg.HTML) != "" {
+				// An HTML-only message still reads as text when the reader
+				// is switched to plain text, links included.
+				html := inlineCIDImages(msg.HTML, msg.Attachments)
+				text := richtext.ParseHTML(sanitizeEmailHTML(removeRemoteImages(html)))
+				body = strings.ReplaceAll(text.String(), string(richtext.ObjectReplacement), "")
+			}
 			for _, para := range strings.Split(body, "\n\n") {
 				para = strings.TrimSpace(para)
 				if para == "" {
@@ -272,9 +279,10 @@ func (a *app) plainBodyView(c *ui.Context, msg *Message) {
 }
 
 // plainParagraph renders one plain-text paragraph and makes bare URLs and
-// addresses clickable, with a context menu that copies the target.
+// addresses clickable, with a context menu that opens or copies the target.
 func (a *app) plainParagraph(c *ui.Context, text string) {
 	t := c.Theme()
+	text = joinWrappedLinks(text)
 	matches := plainLinkRE.FindAllStringIndex(text, -1)
 	ui.RichText(c).FontSize(14).LineHeight(1.6).Selectable().Children(func() {
 		last := 0
@@ -283,19 +291,29 @@ func (a *app) plainParagraph(c *ui.Context, text string) {
 				ui.Text(c, text[last:loc[0]])
 			}
 			raw := text[loc[0]:loc[1]]
-			label, href := raw, raw
-			if strings.Contains(raw, "@") && !strings.HasPrefix(strings.ToLower(raw), "mailto:") {
-				href = "mailto:" + raw
+			label := trimLinkEnd(raw)
+			if label == "" {
+				// The match is only punctuation: leave it as prose.
+				ui.Text(c, raw)
+				last = loc[1]
+				continue
+			}
+			href := label
+			if strings.Contains(label, "@") && !strings.HasPrefix(strings.ToLower(label), "mailto:") {
+				href = "mailto:" + label
 			}
 			link := ui.Link(c, label, href).TextColor(t.Accent).Underline()
 			link.ContextMenu(func(m *ui.Menu) {
+				if m.Item("打开链接：" + linkLabel(href, 40)).Chosen() {
+					a.openLink(href)
+				}
 				if m.Item("复制链接").Chosen() {
 					mygo.Clipboard.WriteText(href)
 					a.status = "已复制链接"
 					a.refresh()
 				}
 			})
-			last = loc[1]
+			last = loc[0] + len(label)
 		}
 		if last < len(text) {
 			ui.Text(c, text[last:])
@@ -315,7 +333,8 @@ func (a *app) richBodyView(c *ui.Context, msg *Message) {
 	if !a.remoteImages[msg.ID] {
 		html = removeRemoteImages(html)
 	}
-	text := richtext.ParseHTML(sanitizeEmailHTML(html))
+	clean := sanitizeEmailHTML(html)
+	text := linkImageRuns(clean, richtext.ParseHTML(clean))
 	if text.Len() == 0 {
 		a.plainBodyView(c, msg)
 		return
@@ -342,21 +361,17 @@ func (a *app) richBodyView(c *ui.Context, msg *Message) {
 			Theme:    theme,
 			ReadOnly: true,
 			OnLink: func(url string) {
-				if ui.SafeToOpen(url) {
-					go func() { _ = mygo.Shell.OpenExternal(url) }()
-				}
+				a.openLink(url)
 			},
 			Menu: func(m *ui.Menu) {
 				if link := linkAtCaret(doc); link != "" {
+					if m.Item("打开链接：" + linkLabel(link, 48)).Chosen() {
+						a.openLink(link)
+					}
 					if m.Item("复制链接").Chosen() {
 						mygo.Clipboard.WriteText(link)
 						a.status = "已复制链接"
 						a.refresh()
-					}
-					if m.Item("在浏览器中打开").Chosen() {
-						if ui.SafeToOpen(link) {
-							go func() { _ = mygo.Shell.OpenExternal(link) }()
-						}
 					}
 					m.Separator()
 				}
@@ -1133,15 +1148,30 @@ func linkAtCaret(doc *richtext.Document) string {
 	if doc == nil {
 		return ""
 	}
-	_, caret := doc.Selection()
+	anchor, caret := doc.Selection()
 	text := doc.Text()
-	if caret > 0 {
-		if link := text.AttributesAt(caret - 1).Link; link != "" {
+	if caret < 0 || text.Len() == 0 {
+		return ""
+	}
+	// A selection that lies in one link: that link, at either end.
+	if anchor != caret {
+		lo, hi := min(anchor, caret), max(anchor, caret)
+		if link := text.AttributesAt(lo).Link; link != "" && lo < hi {
+			if text.AttributesAt(hi-1).Link == link {
+				return link
+			}
+		}
+	}
+	// The rune after the caret first: a right-click at the start of a link
+	// leaves the caret there, and the rune before it belongs to what came
+	// before, often another link.
+	if caret < text.Len() {
+		if link := text.AttributesAt(caret).Link; link != "" {
 			return link
 		}
 	}
-	if caret < text.Len() {
-		if link := text.AttributesAt(caret).Link; link != "" {
+	if caret > 0 {
+		if link := text.AttributesAt(caret - 1).Link; link != "" {
 			return link
 		}
 	}
