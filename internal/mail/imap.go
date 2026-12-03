@@ -664,6 +664,65 @@ func (c *Client) Move(ctx context.Context, folder string, uid uint32, destinatio
 	})
 }
 
+// Delete removes messages for good: it flags them \Deleted and expunges
+// them. UID EXPUNGE, where the server has UIDPLUS, leaves every other
+// message of the folder alone; without it the folder expunges what it
+// flagged.
+func (c *Client) Delete(ctx context.Context, folder string, uids []uint32) error {
+	if len(uids) == 0 {
+		return nil
+	}
+	return c.do(ctx, func() error {
+		if _, selectErr := c.conn.Select(folder, nil).Wait(); selectErr != nil {
+			return fmt.Errorf("mail: select folder %q: %w", folder, selectErr)
+		}
+		set := imap.UIDSet{}
+		for _, uid := range uids {
+			set.AddNum(imap.UID(uid))
+		}
+		if storeErr := c.conn.Store(set, &imap.StoreFlags{
+			Op:     imap.StoreFlagsAdd,
+			Silent: true,
+			Flags:  []imap.Flag{imap.FlagDeleted},
+		}, nil).Close(); storeErr != nil {
+			return fmt.Errorf("mail: delete messages in %q: %w", folder, storeErr)
+		}
+		if c.caps.Has(imap.CapUIDPlus) {
+			if expungeErr := c.conn.UIDExpunge(set).Close(); expungeErr != nil {
+				return fmt.Errorf("mail: expunge messages in %q: %w", folder, expungeErr)
+			}
+			return nil
+		}
+		if expungeErr := c.conn.Expunge().Close(); expungeErr != nil {
+			return fmt.Errorf("mail: expunge %q: %w", folder, expungeErr)
+		}
+		return nil
+	})
+}
+
+// EmptyFolder removes every message in folder for good, as an empty trash
+// does.
+func (c *Client) EmptyFolder(ctx context.Context, folder string) error {
+	return c.do(ctx, func() error {
+		if _, selectErr := c.conn.Select(folder, nil).Wait(); selectErr != nil {
+			return fmt.Errorf("mail: select folder %q: %w", folder, selectErr)
+		}
+		all := imap.SeqSet{}
+		all.AddRange(1, 0) // 1:*
+		if storeErr := c.conn.Store(all, &imap.StoreFlags{
+			Op:     imap.StoreFlagsAdd,
+			Silent: true,
+			Flags:  []imap.Flag{imap.FlagDeleted},
+		}, nil).Close(); storeErr != nil {
+			return fmt.Errorf("mail: empty folder %q: %w", folder, storeErr)
+		}
+		if expungeErr := c.conn.Expunge().Close(); expungeErr != nil {
+			return fmt.Errorf("mail: expunge %q: %w", folder, expungeErr)
+		}
+		return nil
+	})
+}
+
 // Append appends a raw RFC 5322 message to a folder.
 func (c *Client) Append(ctx context.Context, folder string, rawMessage []byte, flags []string) error {
 	if strings.TrimSpace(folder) == "" {

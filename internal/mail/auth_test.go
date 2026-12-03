@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"context"
+	"errors"
 	"crypto/hmac"
 	"crypto/md5"
 	"encoding/base64"
@@ -426,6 +427,27 @@ func TestLoginCandidatesForOAuthUseOnlyOAuthMechanisms(t *testing.T) {
 		if candidate.kind == "mechanism" &&
 			candidate.mech != AuthMechanismXOAUTH2 && candidate.mech != AuthMechanismOAuthBearer {
 			t.Fatalf("OAuth candidates include password mechanism %q", candidate.mech)
+		}
+	}
+}
+
+func TestIsTransientConnectError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"auth failure", fmt.Errorf("%w: invalid credentials", ErrAuth), false},
+		{"eof while connecting", fmt.Errorf("mail: connect to IMAP mail.example.com:993: EOF"), true},
+		{"unexpected eof", errors.New("unexpected EOF"), true},
+		{"deadline", context.DeadlineExceeded, true},
+		{"connection refused", errors.New("dial tcp: connect: connection refused"), true},
+		{"server said no", errors.New("mail: list folders: BAD command"), false},
+	}
+	for _, c := range cases {
+		if got := isTransientConnectError(c.err); got != c.want {
+			t.Errorf("%s: isTransientConnectError(%v) = %v, want %v", c.name, c.err, got, c.want)
 		}
 	}
 }

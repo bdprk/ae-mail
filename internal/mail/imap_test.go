@@ -479,3 +479,64 @@ func TestClientSearchFolderUTF8CharsetFallback(t *testing.T) {
 	_ = client.Close()
 	<-done
 }
+
+func TestClientDeleteAndEmptyFolder(t *testing.T) {
+	account, cleanup := startTestIMAPServer(t)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client, err := Connect(ctx, account, "secret")
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer client.Close()
+
+	if err := client.CreateFolder(ctx, "INBOX"); err != nil {
+		t.Fatalf("CreateFolder() error = %v", err)
+	}
+	for _, subject := range []string{"one", "two", "three"} {
+		raw := []byte("From: Alice <alice@example.com>\r\n" +
+			"To: Bob <bob@example.com>\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"Date: Tue, 01 Dec 2026 10:00:00 +0000\r\n" +
+			"Message-ID: <" + subject + "@example.com>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n" +
+			"\r\n" +
+			"Body of " + subject + ".\r\n")
+		if err := client.Append(ctx, "INBOX", raw, nil); err != nil {
+			t.Fatalf("Append(%s) error = %v", subject, err)
+		}
+	}
+	summaries, err := client.SyncFolder(ctx, "INBOX", 10)
+	if err != nil {
+		t.Fatalf("SyncFolder() error = %v", err)
+	}
+	if len(summaries) != 3 {
+		t.Fatalf("SyncFolder() returned %d messages, want 3", len(summaries))
+	}
+
+	if err := client.Delete(ctx, "INBOX", []uint32{summaries[0].UID}); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	summaries, err = client.SyncFolder(ctx, "INBOX", 10)
+	if err != nil {
+		t.Fatalf("SyncFolder() after Delete error = %v", err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("after Delete SyncFolder() returned %d messages, want 2", len(summaries))
+	}
+
+	if err := client.EmptyFolder(ctx, "INBOX"); err != nil {
+		t.Fatalf("EmptyFolder() error = %v", err)
+	}
+	summaries, err = client.SyncFolder(ctx, "INBOX", 10)
+	if err != nil {
+		t.Fatalf("SyncFolder() after EmptyFolder error = %v", err)
+	}
+	if len(summaries) != 0 {
+		t.Fatalf("after EmptyFolder SyncFolder() returned %d messages, want 0", len(summaries))
+	}
+}

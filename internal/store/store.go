@@ -463,6 +463,20 @@ func (s *Store) DeleteMessage(ctx context.Context, accountID, folder string, uid
 	return nil
 }
 
+// EmptyFolder removes every cached message of a folder, as emptying the
+// trash does on the server.
+func (s *Store) EmptyFolder(ctx context.Context, accountID, folder string) error {
+	if s == nil {
+		return nil
+	}
+	_, err := s.db.Execute(ctx, `DELETE FROM messages
+		WHERE account_id = ? AND folder = ?`, accountID, folder)
+	if err != nil {
+		return fmt.Errorf("store: empty folder: %w", err)
+	}
+	return nil
+}
+
 // DeleteAccount forgets everything the cache knows about one account. Draft
 // files under the cache directory are removed by the caller.
 func (s *Store) DeleteAccount(ctx context.Context, accountID string) error {

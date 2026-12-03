@@ -56,6 +56,27 @@ func (a *app) messageListView(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d 封", len(msgs))).FontSize(12).TextColor(t.TextMuted)
 				}
 				ui.Spacer(c)
+				if len(msgs) > 0 {
+					all := a.selectedIDs.Len() >= len(msgs)
+					label := "全选"
+					if all {
+						label = "取消全选"
+					}
+					if ui.Button(c, label).FontSize(11).Padding(4, 8).Clicked() {
+						if all {
+							a.clearSelection()
+						} else {
+							a.selectAllMessages()
+						}
+					}
+				}
+				if a.folder == "trash" && len(msgs) > 0 {
+					ui.MenuButton(c, "清空废纸篓", func(m *ui.Menu) {
+						if m.Item("清空废纸篓（不可恢复）").Chosen() {
+							a.emptyTrash()
+						}
+					}).FontSize(11)
+				}
 			})
 			ui.Row(c).Children(func() {
 				if ui.Segmented(c, &a.filter, "全部", "未读", "星标", "附件").Changed() {
@@ -206,6 +227,29 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 	rowEl := ui.Row(rc).FillWidth().Padding(12, 14, 12, 14).Gap(10).AlignItems(ui.Start)
 	rowEl.Background(rowEl.AnimateColor("row-bg", bg, motionAnim(motionFast)))
 	hoverPose(rowEl, row.Hovered() && !selected)
+	inTrash := a.folderFor(&m) == "trash"
+	rowEl.ContextMenu(func(mn *ui.Menu) {
+		if a.selectedIDs.Has(m.ID) {
+			if mn.Item("取消选择").Chosen() {
+				a.selectedIDs.Remove(m.ID)
+				a.refresh()
+			}
+		} else if mn.Item("选择").Chosen() {
+			a.selectedIDs.Add(m.ID)
+			a.refresh()
+		}
+		if mn.Item("全选").Chosen() {
+			a.selectAllMessages()
+		}
+		mn.Separator()
+		if inTrash {
+			if mn.Item("永久删除").Chosen() {
+				a.deleteMessageForGood(&m)
+			}
+		} else if mn.Item("删除").Chosen() {
+			a.moveMessage(&m, "trash")
+		}
+	})
 	rowEl.Children(func() {
 		// Unread dot
 		if m.Unread {
@@ -263,8 +307,20 @@ func (a *app) messageRow(row ui.ListRow, msgs []Message) {
 				a.toggleStarByID(m.ID)
 			}
 			if row.Hovered() || selected {
-				a.rowAction(rc, "archive", "归档", func() { a.moveMessage(&m, "archive") })
-				a.rowAction(rc, "trash-2", "删除", func() { a.moveMessage(&m, "trash") })
+				if !inTrash {
+					a.rowAction(rc, "archive", "归档", func() { a.moveMessage(&m, "archive") })
+				}
+				label := "删除"
+				if inTrash {
+					label = "永久删除"
+				}
+				a.rowAction(rc, "trash-2", label, func() {
+					if inTrash {
+						a.deleteMessageForGood(&m)
+						return
+					}
+					a.moveMessage(&m, "trash")
+				})
 			}
 		}
 	})

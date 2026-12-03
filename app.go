@@ -142,6 +142,8 @@ func newApp() *app {
 	}
 	a.list.Selected = &a.selected
 	a.list.Selection = &a.selectedIDs
+	// A right-click opens the row's menu without taking the bulk choice away.
+	a.list.MenuKeepsSelection = true
 	if os.Getenv("AE_DEMO") != "" {
 		a.accounts = demoAccounts()
 		a.activeAccount = "demo"
@@ -526,10 +528,10 @@ func matchesDemoFolder(m Message, folder string) bool {
 		return m.Starred
 	case "drafts":
 		return m.Folder == "drafts"
-	case "inbox":
+	case "inbox", "unified", "":
 		return m.Folder != "drafts"
 	default:
-		return false
+		return m.Folder == folder
 	}
 }
 
@@ -921,6 +923,18 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 		a.err = "找不到目标文件夹"
 		return
 	}
+	from := a.folderFor(msg)
+	if targetID == from {
+		// Deleting in the trash is the final one: there is nowhere left to
+		// move the message to.
+		if from == "trash" {
+			a.deleteMessageForGood(msg)
+			return
+		}
+		a.status = "已位于" + target.Name
+		a.refresh()
+		return
+	}
 	if msg.AccountID == "demo" {
 		a.removeMessage(msg.ID)
 		return
@@ -935,7 +949,6 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 		a.err = "无法移动：账户需要重新登录"
 		return
 	}
-	from := a.folderFor(msg)
 	uid := msg.UID
 	accountID := msg.AccountID
 	remoteFrom := a.remoteForFolder(from)
@@ -973,6 +986,162 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 			}
 		})
 	}()
+}
+
+// deleteMessageForGood removes a message from the trash for good: the
+// server expunges it, so there is no undo.
+func (a *app) deleteMessageForGood(msg *Message) {
+	if msg == nil {
+		return
+	}
+	id, accountID, folder, uid := msg.ID, msg.AccountID, a.folderFor(msg), msg.UID
+	if accountID == "demo" {
+		a.removeMessage(id)
+		a.status = "已永久删除"
+		a.refresh()
+		return
+	}
+	acc := a.accountByID(accountID)
+	if acc == nil {
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.err = "无法删除：账户需要重新登录"
+		return
+	}
+	remote := a.remoteForFolder(folder)
+	a.err = ""
+	a.status = "正在删除…"
+	a.refresh()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		if err == nil {
+			defer client.Close()
+			err = client.Delete(ctx, remote, []uint32{uid})
+		}
+		a.update(func() {
+			if err != nil {
+				a.setSyncError(*acc, err)
+				a.status = "删除失败"
+				a.refresh()
+				return
+			}
+			a.removeMessage(id)
+			a.status = "已永久删除"
+			if a.store != nil {
+				go func() {
+					cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer ccancel()
+					_ = a.store.DeleteMessage(cctx, accountID, folder, uid)
+				}()
+			}
+			a.refresh()
+		})
+	}()
+}
+
+// emptyTrash removes every message in the trash for good.
+func (a *app) emptyTrash() {
+	acc := a.activeAccountValue()
+	if acc == nil {
+		return
+	}
+	cleared := 0
+	for i := range a.messages {
+		if a.folderFor(&a.messages[i]) == "trash" {
+			cleared++
+		}
+	}
+	if cleared == 0 {
+		a.status = "废纸篓已经是空的"
+		a.refresh()
+		return
+	}
+	if acc.ID == "demo" {
+		kept := a.messages[:0]
+		for _, m := range a.messages {
+			if a.folderFor(&m) != "trash" {
+				kept = append(kept, m)
+			}
+		}
+		a.messages = kept
+		a.selectedIDs.Clear()
+		if a.selected >= len(a.messages) {
+			a.selected = len(a.messages) - 1
+		}
+		a.status = "已清空废纸篓"
+		a.refresh()
+		return
+	}
+	secret := a.secretForAccount(acc)
+	if secret == "" {
+		a.setReauthNeeded(*acc)
+		return
+	}
+	remote := a.remoteForFolder("trash")
+	accountID := acc.ID
+	a.status = "正在清空废纸篓…"
+	a.refresh()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		if err == nil {
+			defer client.Close()
+			err = client.EmptyFolder(ctx, remote)
+		}
+		a.update(func() {
+			if err != nil {
+				a.setSyncError(*acc, err)
+				a.status = "清空失败"
+				a.refresh()
+				return
+			}
+			kept := a.messages[:0]
+			for _, m := range a.messages {
+				if m.AccountID == accountID && a.folderFor(&m) == "trash" {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			a.messages = kept
+			a.selectedIDs.Clear()
+			if a.selected >= len(a.messages) {
+				a.selected = len(a.messages) - 1
+			}
+			for i := range a.folders {
+				if a.folders[i].ID == "trash" {
+					a.folders[i].Unread = 0
+				}
+			}
+			a.status = "已清空废纸篓"
+			if a.store != nil {
+				go func() {
+					cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer ccancel()
+					_ = a.store.EmptyFolder(cctx, accountID, "trash")
+				}()
+			}
+			a.refresh()
+		})
+	}()
+}
+
+// selectAllMessages chooses every message the list shows.
+func (a *app) selectAllMessages() {
+	for _, msg := range a.displayedMessages() {
+		a.selectedIDs.Add(msg.ID)
+	}
+	a.refresh()
+}
+
+// clearSelection takes the bulk choice away.
+func (a *app) clearSelection() {
+	a.selectedIDs.Clear()
+	a.refresh()
 }
 
 func (a *app) removeMessage(id string) {

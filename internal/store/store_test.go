@@ -382,3 +382,38 @@ func TestStoreSnoozeCRUDAndDue(t *testing.T) {
 		t.Fatal("expected error for empty AccountID")
 	}
 }
+
+func TestEmptyFolderClearsOnlyThatFolder(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	account := "you@example.com"
+	base := time.Date(2026, 12, 1, 9, 0, 0, 0, time.Local)
+	if err := s.SaveSummaries(ctx, account, "trash", []mail.MessageSummary{
+		testSummary(1, "trashed one", "preview", base),
+		testSummary(2, "trashed two", "preview", base),
+	}); err != nil {
+		t.Fatalf("SaveSummaries trash: %v", err)
+	}
+	if err := s.SaveSummaries(ctx, account, "inbox", []mail.MessageSummary{
+		testSummary(3, "kept", "preview", base),
+	}); err != nil {
+		t.Fatalf("SaveSummaries inbox: %v", err)
+	}
+	if err := s.EmptyFolder(ctx, account, "trash"); err != nil {
+		t.Fatalf("EmptyFolder: %v", err)
+	}
+	trash, err := s.Messages(ctx, account, "trash", 50)
+	if err != nil {
+		t.Fatalf("Messages trash: %v", err)
+	}
+	if len(trash) != 0 {
+		t.Fatalf("trash has %d messages after EmptyFolder", len(trash))
+	}
+	inbox, err := s.Messages(ctx, account, "inbox", 50)
+	if err != nil {
+		t.Fatalf("Messages inbox: %v", err)
+	}
+	if len(inbox) != 1 {
+		t.Fatalf("inbox has %d messages after emptying trash, want 1", len(inbox))
+	}
+}

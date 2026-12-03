@@ -794,8 +794,14 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) ui.El
 			}
 			a.readingAction(c, "star", "切换星标", starColor, func() { a.toggleStarByID(msg.ID) })
 			a.readingAction(c, "mail", "标记未读", t.Text, func() { a.setSeenByID(msg, false) })
-			a.readingAction(c, "archive", "归档", t.Text, func() { a.moveMessage(msg, "archive") })
-			a.readingAction(c, "trash-2", "删除", t.Text, func() { a.moveMessage(msg, "trash") })
+			if a.folderFor(msg) != "trash" {
+				a.readingAction(c, "archive", "归档", t.Text, func() { a.moveMessage(msg, "archive") })
+			}
+			deleteLabel := "删除"
+			if a.folderFor(msg) == "trash" {
+				deleteLabel = "永久删除"
+			}
+			a.readingAction(c, "trash-2", deleteLabel, t.Text, func() { a.moveMessage(msg, "trash") })
 			a.readingMoveAction(c, msg)
 			ui.Spacer(c)
 			if strings.TrimSpace(msg.HTML) != "" {

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -197,13 +198,51 @@ func Login(ctx context.Context, account Account, secret string, opts LoginOption
 
 // Connect establishes and authenticates one IMAP connection with the account's
 // stored settings. It still chooses the right authentication mechanism, but it
-// does not search for a different username or port; Login does that.
+// does not search for a different username or port; Login does that. A
+// connection the network drops before the server answers is tried again a
+// couple of times: mail servers and the proxies in front of them close a
+// connection now and then, and the next one works.
 func Connect(ctx context.Context, account Account, secret string) (*Client, error) {
-	result, err := Login(ctx, account, secret, LoginOptions{MaxAttempts: 4})
-	if err != nil {
-		return nil, err
+	const attempts = 3
+	var last error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 400 * time.Millisecond):
+			}
+		}
+		result, err := Login(ctx, account, secret, LoginOptions{MaxAttempts: 4})
+		if err == nil {
+			return result.Client, nil
+		}
+		last = err
+		if !isTransientConnectError(err) {
+			return nil, err
+		}
 	}
-	return result.Client, nil
+	return nil, last
+}
+
+// isTransientConnectError reports whether a connection may be tried again:
+// the network dropped it before the account could be refused. An auth
+// failure is never retried, so a wrong password cannot lock the account.
+func isTransientConnectError(err error) bool {
+	if err == nil || errors.Is(err, ErrAuth) {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"eof", "connection reset", "connection closed", "broken pipe",
+		"connection refused", "timeout", "deadline exceeded",
+		"network is unreachable",
+	} {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // loginCandidates lists the combinations in the order they are tried. The

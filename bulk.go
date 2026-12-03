@@ -44,8 +44,14 @@ func (a *app) bulkBar(c *ui.Context) {
 				a.bulkStar(false)
 			}
 		})
-		a.bulkIconButton(c, "archive", "归档", func() { a.bulkMove("archive") })
-		a.bulkIconButton(c, "trash-2", "删除", func() { a.bulkMove("trash") })
+		if a.folder != "trash" {
+			a.bulkIconButton(c, "archive", "归档", func() { a.bulkMove("archive") })
+		}
+		deleteLabel := "删除"
+		if a.folder == "trash" {
+			deleteLabel = "永久删除"
+		}
+		a.bulkIconButton(c, "trash-2", deleteLabel, func() { a.bulkMove("trash") })
 		move := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(28).Height(26).Center()
 		moveBg := ui.Transparent
 		if move.Hovered() {
@@ -179,11 +185,18 @@ func (a *app) bulkMove(targetID string) {
 		a.err = "找不到目标文件夹"
 		return
 	}
-	targetRemote := a.remoteForFolder(target.ID)
 	if target.ID == a.folder {
+		// Deleting in the trash is the final one.
+		if target.ID == "trash" {
+			a.bulkDeleteForever()
+			return
+		}
 		a.selectedIDs.Clear()
+		a.status = "已位于" + target.Name
+		a.refresh()
 		return
 	}
+	targetRemote := a.remoteForFolder(target.ID)
 	for _, msg := range msgs {
 		a.removeMessage(msg.ID)
 	}
@@ -244,6 +257,74 @@ func (a *app) bulkMove(targetID string) {
 					}()
 				}
 			}
+		}()
+	}
+}
+
+// bulkDeleteForever removes the chosen messages for good, as Delete does in
+// the trash: the server expunges them, so there is no undo.
+func (a *app) bulkDeleteForever() {
+	msgs := a.selectedMessages()
+	if len(msgs) == 0 {
+		return
+	}
+	for _, msg := range msgs {
+		a.removeMessage(msg.ID)
+	}
+	a.selectedIDs.Clear()
+	a.status = "已永久删除"
+	a.refresh()
+
+	type groupKey struct{ account, folder, remote string }
+	groups := map[groupKey][]Message{}
+	for _, msg := range msgs {
+		if msg.AccountID == "demo" {
+			continue
+		}
+		folder := a.folderFor(&msg)
+		key := groupKey{msg.AccountID, folder, a.remoteForFolder(folder)}
+		groups[key] = append(groups[key], msg)
+	}
+	for key, group := range groups {
+		key, group := key, group
+		go func() {
+			acc := a.accountByID(key.account)
+			if acc == nil {
+				return
+			}
+			secret := a.secretForAccount(acc)
+			if secret == "" {
+				return
+			}
+			uids := make([]uint32, 0, len(group))
+			for _, msg := range group {
+				uids = append(uids, msg.UID)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+			if err == nil {
+				defer client.Close()
+				err = client.Delete(ctx, key.remote, uids)
+			}
+			a.update(func() {
+				if err != nil {
+					a.err = connectionError(err)
+					a.status = "删除失败"
+					a.refresh()
+					return
+				}
+				if a.store != nil {
+					for _, msg := range group {
+						uid := msg.UID
+						go func() {
+							sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer scancel()
+							_ = a.store.DeleteMessage(sctx, key.account, key.folder, uid)
+						}()
+					}
+				}
+			})
 		}()
 	}
 }
