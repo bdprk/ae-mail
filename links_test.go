@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,72 @@ func TestJoinWrappedLinks(t *testing.T) {
 	prose := "Read the notes at https://example.com/notes and then reply to this message when you can, please.\nThanks for your time"
 	if got := joinWrappedLinks(prose); got != prose {
 		t.Fatalf("prose was joined into a URL: %q", got)
+	}
+}
+
+func TestOpenURLUsesProtocolHandlerForLongLinks(t *testing.T) {
+	prevShell, prevProto := shellOpenExternal, protocolOpenURL
+	defer func() { shellOpenExternal, protocolOpenURL = prevShell, prevProto }()
+
+	var shellCalls, protoCalls []string
+	shellOpenExternal = func(link string) error { shellCalls = append(shellCalls, link); return nil }
+	protocolOpenURL = func(link string) error { protoCalls = append(protoCalls, link); return nil }
+
+	short := "https://example.com/a"
+	if err := openURLInSystem(short); err != nil {
+		t.Fatal(err)
+	}
+	if len(shellCalls) != 1 || len(protoCalls) != 0 {
+		t.Fatalf("short link: shell %d, protocol %d", len(shellCalls), len(protoCalls))
+	}
+
+	// A sign-up button's link runs past ShellExecute's URL size.
+	long := "https://example.com/verify?token=" + strings.Repeat("a", shellURLBudget+500)
+	if err := openURLInSystem(long); err != nil {
+		t.Fatal(err)
+	}
+	if len(shellCalls) != 1 || len(protoCalls) != 1 || protoCalls[0] != long {
+		t.Fatalf("long link: shell %d, protocol %d", len(shellCalls), len(protoCalls))
+	}
+
+	// A failing shell falls back too.
+	shellOpenExternal = func(string) error { return errors.New("no handler") }
+	shellCalls, protoCalls = nil, nil
+	if err := openURLInSystem(short); err != nil {
+		t.Fatal(err)
+	}
+	if len(protoCalls) != 1 {
+		t.Fatalf("fallback: protocol %d, want 1", len(protoCalls))
+	}
+}
+
+func TestOpenLinkOpensLongButtonLinks(t *testing.T) {
+	prev := openURLExternal
+	defer func() { openURLExternal = prev }()
+
+	got := make(chan string, 1)
+	openURLExternal = func(link string) error { got <- link; return nil }
+
+	a := &app{}
+	long := "https://signup.cloud.oracle.com?verify_email=" + strings.Repeat("x", 2900)
+	a.openLink(long)
+	select {
+	case link := <-got:
+		if link != long {
+			t.Fatalf("opened %d chars, want %d", len(link), len(long))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("openLink did not open the link")
+	}
+	if a.status != "" {
+		t.Fatalf("status = %q", a.status)
+	}
+}
+
+func TestOpenLinkRejectsUnsafeScheme(t *testing.T) {
+	a := &app{}
+	a.openLink("javascript:alert(1)")
+	if a.status != "无法打开该链接" {
+		t.Fatalf("status = %q", a.status)
 	}
 }

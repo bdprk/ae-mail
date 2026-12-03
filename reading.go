@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"net/url"
@@ -321,6 +322,16 @@ func (a *app) plainParagraph(c *ui.Context, text string) {
 	})
 }
 
+// readerDocument is the rich text reader's document for the message it
+// shows. The editor keeps its caret, selection and the link a press began
+// on in the document it was given, and publishes the caret there before the
+// context menu opens; the app must pass the same document from frame to
+// frame, or a right-click reads a caret reset to the end of the mail.
+type readerDocument struct {
+	key uint64
+	doc *richtext.Document
+}
+
 // richBodyView turns the message's HTML into MyGo's native rich text. It
 // keeps headings, lists, quotations, links, bold/italic and inline code, and
 // never executes or loads remote content.
@@ -334,12 +345,19 @@ func (a *app) richBodyView(c *ui.Context, msg *Message) {
 		html = removeRemoteImages(html)
 	}
 	clean := sanitizeEmailHTML(html)
-	text := linkImageRuns(clean, richtext.ParseHTML(clean))
-	if text.Len() == 0 {
+	sum := fnv.New64a()
+	_, _ = io.WriteString(sum, msg.ID)
+	_, _ = sum.Write([]byte{0})
+	_, _ = io.WriteString(sum, clean)
+	key := sum.Sum64()
+	if a.richDoc == nil || a.richDoc.key != key {
+		a.richDoc = &readerDocument{key: key, doc: richtext.NewDocument(linkImageRuns(clean, richtext.ParseHTML(clean)))}
+	}
+	doc := a.richDoc.doc
+	if doc.Text().Len() == 0 {
 		a.plainBodyView(c, msg)
 		return
 	}
-	doc := richtext.NewDocument(text)
 	ui.Column(c).Grow(1).Padding(12, 24).Children(func() {
 		theme := richtext.DefaultTheme(c.Theme())
 		theme.Link = c.Theme().Accent

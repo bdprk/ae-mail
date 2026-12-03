@@ -67,6 +67,7 @@ type app struct {
 	readCursor         string
 	readDone           bool
 	richBody           bool
+	richDoc            *readerDocument
 	remoteImages       map[string]bool
 	remoteHTML         map[string]string
 	loadingRemote      map[string]bool

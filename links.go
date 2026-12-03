@@ -4,7 +4,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui/richtext"
 	xhtml "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -20,10 +19,33 @@ func (a *app) openLink(link string) {
 		return
 	}
 	go func() {
-		if err := mygo.Shell.OpenExternal(link); err != nil {
+		if err := openURLExternal(link); err != nil {
 			a.update(func() { a.status = "无法打开链接：" + err.Error() })
 		}
 	}()
+}
+
+// shellURLBudget is the URL length ShellExecute, which the UI toolkit uses,
+// handles: it is built on the WinINet URL size, so longer links, as the
+// button of a sign-up mail, fail to open. Those go straight to the URL
+// protocol handler instead.
+const shellURLBudget = 2000
+
+// shellOpenExternal and protocolOpenURL open a link; tests replace them.
+var (
+	shellOpenExternal = platformShellOpenExternal
+	protocolOpenURL   = platformProtocolOpenURL
+	openURLExternal   = openURLInSystem
+)
+
+func openURLInSystem(link string) error {
+	if len(link) > shellURLBudget {
+		return protocolOpenURL(link)
+	}
+	if err := shellOpenExternal(link); err != nil {
+		return protocolOpenURL(link)
+	}
+	return nil
 }
 
 // normalizeEmailLink cleans the href of a link in an email the way a
