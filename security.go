@@ -36,6 +36,18 @@ var rfc6890BlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),       // 6to4 (RFC 3056)
 }
 
+// localProxyPrefix is the range local DNS proxies hand out in fake-ip mode
+// (Clash, mihomo, Surge, v2ray). The proxy owns the range and maps each
+// address back to the name it answered for, so it is not the host itself;
+// treating it as the host would block every remote image on those machines.
+var localProxyPrefix = netip.MustParsePrefix("198.18.0.0/15")
+
+// isLocalProxyIP reports whether ip is one a fake-ip DNS proxy answers.
+func isLocalProxyIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	return ok && localProxyPrefix.Contains(addr.Unmap())
+}
+
 // isBlockedRemoteIP reports whether ip belongs to a loopback, private,
 // link-local, CGNAT, unspecified, multicast, or RFC 6890 special-use range.
 func isBlockedRemoteIP(ip net.IP) bool {
@@ -118,6 +130,10 @@ func safeRemoteImageClient() *http.Client {
 	}
 }
 
+// lookupRemoteHosts resolves the names of remote images. Tests replace it to
+// simulate a DNS answer.
+var lookupRemoteHosts = net.DefaultResolver.LookupIPAddr
+
 func resolveAndValidateRemoteIPs(ctx context.Context, host string) ([]net.IP, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -135,7 +151,7 @@ func resolveAndValidateRemoteIPs(ctx context.Context, host string) ([]net.IP, er
 		}
 		return []net.IP{ip}, nil
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	addrs, err := lookupRemoteHosts(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -143,11 +159,27 @@ func resolveAndValidateRemoteIPs(ctx context.Context, host string) ([]net.IP, er
 		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
 	}
 	ips := make([]net.IP, 0, len(addrs))
+	proxied := make([]net.IP, 0, len(addrs))
 	for _, addr := range addrs {
-		if addr.Zone != "" || isBlockedRemoteIP(addr.IP) {
+		if addr.Zone != "" {
+			return nil, fmt.Errorf("blocked remote IP %s for host %s", addr.IP, host)
+		}
+		if isLocalProxyIP(addr.IP) {
+			// A fake-ip answer stands for the name, not a host of its own:
+			// the local proxy routes the connection by that name.
+			proxied = append(proxied, addr.IP)
+			continue
+		}
+		if isBlockedRemoteIP(addr.IP) {
 			return nil, fmt.Errorf("blocked remote IP %s for host %s", addr.IP, host)
 		}
 		ips = append(ips, addr.IP)
+	}
+	if len(ips) == 0 {
+		if len(proxied) > 0 {
+			return proxied, nil
+		}
+		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
 	}
 	return ips, nil
 }
@@ -155,6 +187,7 @@ func resolveAndValidateRemoteIPs(ctx context.Context, host string) ([]net.IP, er
 var allowedRemoteImageMIMEs = map[string]bool{
 	"image/png":  true,
 	"image/jpeg": true,
+	"image/jpg":  true, // servers mislabel JPEGs like this, Oracle among them
 	"image/gif":  true,
 	"image/webp": true,
 	"image/bmp":  true,

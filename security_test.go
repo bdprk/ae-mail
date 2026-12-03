@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -75,6 +76,62 @@ func TestIsBlockedRemoteIP(t *testing.T) {
 	}
 }
 
+func TestResolveAllowsLocalProxyFakeIPs(t *testing.T) {
+	prev := lookupRemoteHosts
+	defer func() { lookupRemoteHosts = prev }()
+
+	cases := []struct {
+		name    string
+		addrs   []net.IPAddr
+		want    []string
+		wantErr bool
+	}{
+		{
+			name:  "fake-ip proxy answers every name",
+			addrs: []net.IPAddr{{IP: net.ParseIP("198.18.0.241")}, {IP: net.ParseIP("198.18.0.242")}},
+			want:  []string{"198.18.0.241", "198.18.0.242"},
+		},
+		{
+			name:  "a real answer wins over a fake one",
+			addrs: []net.IPAddr{{IP: net.ParseIP("198.18.0.241")}, {IP: net.ParseIP("93.184.216.34")}},
+			want:  []string{"93.184.216.34"},
+		},
+		{
+			name:    "a private answer is still blocked",
+			addrs:   []net.IPAddr{{IP: net.ParseIP("192.168.1.10")}},
+			wantErr: true,
+		},
+	}
+	for _, c := range cases {
+		lookupRemoteHosts = func(context.Context, string) ([]net.IPAddr, error) { return c.addrs, nil }
+		ips, err := resolveAndValidateRemoteIPs(context.Background(), "images.example.com")
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("%s: no error, got %v", c.name, ips)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		var got []string
+		for _, ip := range ips {
+			got = append(got, ip.String())
+		}
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: resolved %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// A literal fake-ip address in the URL stays blocked: only a DNS answer
+	// stands for a name.
+	lookupRemoteHosts = prev
+	if _, err := resolveAndValidateRemoteIPs(context.Background(), "198.18.0.241"); err == nil {
+		t.Error("a literal 198.18 address was allowed")
+	}
+}
+
 func TestSafeRemoteImageClientCheckRedirect(t *testing.T) {
 	client := safeRemoteImageClient()
 	if client.CheckRedirect == nil {
@@ -112,6 +169,7 @@ func TestIsAllowedRemoteImageContentType(t *testing.T) {
 	}{
 		{"image/png", "image/png"},
 		{"IMAGE/JPEG; charset=utf-8", "image/jpeg"},
+		{"image/jpg", "image/jpg"},
 		{"image/gif", "image/gif"},
 		{"image/webp", "image/webp"},
 		{"image/bmp", "image/bmp"},
