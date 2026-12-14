@@ -101,6 +101,37 @@ func DiagnoseError(account Account, err error) (AuthHint, bool) {
 		}, true
 	}
 
+	if isAuthError(err) && strings.EqualFold(account.Auth, "oauth2") {
+		// With OAuth the password is an access token, so "invalid
+		// credentials" means the token or its scopes, never a mistyped
+		// password. Say so instead of sending the user to app passwords.
+		switch provider {
+		case "gmail":
+			return AuthHint{
+				Kind:    "oauth-expired",
+				Summary: "Google 拒绝了这次的 OAuth 令牌，不是密码问题。",
+				Steps: []string{
+					"点「重新登录」，再走一次 Google 账号授权",
+					"确认 OAuth 客户端已启用 Gmail API，并带 https://mail.google.com/ 权限",
+					"如果客户端还是「测试」状态，把这个邮箱加入测试用户",
+				},
+				Link:      "https://myaccount.google.com/permissions",
+				LinkLabel: "查看 Google 授权",
+			}, true
+		case "outlook":
+			return AuthHint{
+				Kind:    "oauth-expired",
+				Summary: "Microsoft 拒绝了这次的 OAuth 令牌，需要重新授权。",
+				Steps: []string{
+					"点「重新登录」再走一次 Microsoft 账号授权",
+					"确认 Entra 应用允许 IMAP.AccessAsUser.All 与 SMTP.Send",
+				},
+				Link:      "https://account.live.com/consent/Manage",
+				LinkLabel: "管理 Microsoft 授权",
+			}, true
+		}
+	}
+
 	if isAuthError(err) {
 		return providerAuthHint(provider, msg), true
 	}

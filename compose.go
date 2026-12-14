@@ -312,22 +312,20 @@ func (a *app) composeView(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
 		a.windowControls(c, a.composeWin)
-		ui.Row(c).Height(52).Padding(0, 16).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
-			ui.Text(c, "写邮件").FontSize(15).Bold()
+		ui.Row(c).Height(56).FillWidth().Padding(0, 24).Background(t.Surface).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).AlignItems(ui.Center).Gap(12).DragWindow().Children(func() {
+			ui.Text(c, "写邮件").FontSize(14).FontWeight(600)
 			ui.Spacer(c)
 			if co.err != "" {
 				ui.Text(c, co.err).FontSize(12).TextColor(t.Danger)
 			}
-			if ui.PrimaryButton(c, "发送").Tooltip("发送 (Ctrl+Enter)").Disabled(co.sending).Clicked() {
+			if ui.PrimaryButton(c, "发送").Tooltip("发送 (Ctrl+Enter)").FontSize(14).Height(34).Radius(8).Disabled(co.sending).Clicked() {
 				a.sendCompose()
 			}
-			if ui.Button(c, "取消").Clicked() {
-				a.closeCompose()
-			}
+			uiQuietButton(c, "取消", a.closeCompose)
 		})
 
 		ui.Scroll(c).Fill().Children(func() {
-			form := ui.Column(c).Padding(24, 24).Gap(12)
+			form := ui.Column(c).Padding(24, 32).Gap(16).FillWidth()
 			form.Children(func() {
 				a.composeField(c, "发件人", co.accountEmail())
 				a.composeInput(c, "收件人", &co.to, "name@example.com")
@@ -336,45 +334,47 @@ func (a *app) composeView(c *ui.Context) {
 					a.composeInput(c, "密送", &co.bcc, "name@example.com")
 				} else {
 					ui.Row(c).Children(func() {
-						if ui.Button(c, "添加抄送/密送").Clicked() {
-							co.showCc = true
-						}
+						uiQuietButton(c, "添加抄送/密送", func() { co.showCc = true })
 					})
 				}
 				a.composeInput(c, "主题", &co.subject, "")
-				ui.TextArea(c, &co.body).Fill().MinHeight(320).FontSize(14).LineHeight(1.5).Placeholder("写点什么…")
+				uiTextArea(c, &co.body).Fill().MinHeight(320).Placeholder("写点什么…")
 				totalBytes := composeAttachmentTotalBytes(co.attachments)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c, "").Label("添加附件").Tooltip("添加附件").Children(func() {
-						ui.Icon(c, icon("paperclip")).FontSize(14)
-						ui.Text(c, "添加附件").SingleLine()
-					}).Clicked() {
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					attach := ui.ButtonBase(c).Label("添加附件").Tooltip("添加附件").Padding(4, 12).Radius(8).Gap(8).AlignItems(ui.Center)
+					attachBg := ui.Transparent
+					if attach.Hovered() {
+						attachBg = t.SurfaceHover
+					}
+					attach.Background(attach.AnimateColor("attach-btn-bg", attachBg, motionAnim(motionFast))).Children(func() {
+						ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
+						ui.Text(c, "添加附件").FontSize(14).FontWeight(500).TextColor(t.TextMuted).SingleLine()
+					})
+					if attach.Clicked() {
 						a.addComposeAttachments()
 					}
-					ui.Text(c, composeAttachmentSummary(co.attachments)).FontSize(11.5).TextColor(t.TextMuted)
+					ui.Text(c, composeAttachmentSummary(co.attachments)).FontSize(12).TextColor(t.TextMuted)
 				})
 				if totalBytes > maxTotalAttachmentBytes {
 					ui.Text(c, "附件总大小已超过 25 MB，部分邮箱服务商可能会拒收").FontSize(12).TextColor(t.Warning)
 				}
 				for i, att := range co.attachments {
 					i := i
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Padding(8, 12).Radius(8).Background(uiMutedSurface(t)).Children(func() {
 						ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
-						ui.Text(c, att.Filename).FontSize(12).Grow(1).SingleLine()
-						ui.Text(c, formatBytes(att.Size)).FontSize(10.5).TextColor(t.TextMuted)
-						if ui.Button(c, "").Label("移除附件").Tooltip("移除").Children(func() {
-							ui.Icon(c, icon("x")).FontSize(12)
-						}).Clicked() {
+						ui.Text(c, att.Filename).FontSize(14).Grow(1).SingleLine()
+						ui.Text(c, formatBytes(att.Size)).FontSize(12).TextColor(t.TextMuted)
+						uiIconButton(c, "x", "移除附件", func() {
 							co.attachments = append(co.attachments[:i], co.attachments[i+1:]...)
 							if i < len(co.attachmentPaths) {
 								co.attachmentPaths = append(co.attachmentPaths[:i], co.attachmentPaths[i+1:]...)
 							}
-						}
+						})
 					})
 				}
 				if co.loadingAttachments {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						spin := ui.Icon(c, icon("loader-circle")).FontSize(14).TextColor(t.TextMuted)
 						spin.Rotate(spin.Loop("compose-attach-spin", time.Second, ui.Linear) * 360)
 						ui.Text(c, "正在加载原邮件附件…").FontSize(12).TextColor(t.TextMuted)
 					})
@@ -394,16 +394,16 @@ func (a *app) composeView(c *ui.Context) {
 func (a *app) composeField(c *ui.Context, label, value string) {
 	t := c.Theme()
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).Width(60).FontSize(12.5).TextColor(t.TextMuted)
-		ui.Text(c, value).FontSize(13)
+		ui.Text(c, label).Width(64).FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+		ui.Text(c, value).FontSize(14)
 	})
 }
 
 func (a *app) composeInput(c *ui.Context, label string, value *string, placeholder string) {
 	t := c.Theme()
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).Width(60).FontSize(12.5).TextColor(t.TextMuted)
-		ui.TextInput(c, value).Grow(1).Placeholder(placeholder).FontSize(13)
+		ui.Text(c, label).Width(64).FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+		uiField(c, value).Grow(1).Placeholder(placeholder)
 	})
 }
 

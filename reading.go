@@ -21,17 +21,24 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 )
 
+// readerColumn is one measure of the reader: 720 DIPs wide at most, so the
+// header, the body and the attachment list share their left edge and a long
+// line stays readable in a wide pane.
+func (a *app) readerColumn(c *ui.Context) ui.Element {
+	return ui.Column(c).MaxWidth(720)
+}
+
 func (a *app) readingView(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Background(t.Surface).Children(func() {
 		msg := a.selectedMessage()
 		if msg == nil {
-			empty := ui.Column(c).Fill().Center().Gap(10)
+			empty := ui.Column(c).Fill().Center().Gap(12)
 			empty.Children(func() {
-				ui.Box(c).Size(64, 64).Radius(20).Background(t.SurfaceHover).Center().Children(func() {
-					ui.Icon(c, icon("mail")).FontSize(28).TextColor(t.TextMuted)
+				ui.Box(c).Size(64, 64).Radius(16).Background(uiMutedSurface(t)).Center().Children(func() {
+					ui.Icon(c, icon("mail")).FontSize(24).TextColor(t.TextMuted)
 				})
-				ui.Text(c, "选择一封邮件开始阅读").FontSize(15).TextColor(t.TextMuted)
+				ui.Text(c, "选择一封邮件开始阅读").FontSize(14).FontWeight(500).TextColor(t.TextMuted)
 			})
 			enterPose(c, empty, "reader-empty", 6)
 			return
@@ -88,19 +95,19 @@ func (a *app) readingView(c *ui.Context) {
 				key = fmt.Sprintf("%s:%d", msg.AccountID, msg.UID)
 			}
 			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).MaxWidth(760).Padding(28, 30).Gap(10).Children(func() {
+				a.readerColumn(c).Padding(24).Gap(12).Children(func() {
 					if err := a.bodyErr[key]; err != "" {
 						ui.Text(c, err).FontSize(12).TextColor(t.Danger).Wrap()
-						if ui.Button(c, "重试").Clicked() {
+						uiQuietButton(c, "重试", func() {
 							delete(a.bodyErr, key)
 							delete(a.loadingBody, key)
 							a.win.Invalidate()
-						}
+						})
 					} else {
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							spin := ui.Icon(c, icon("loader-circle")).FontSize(15).TextColor(t.TextMuted)
 							spin.Rotate(spin.Loop("spin", time.Second, ui.Linear) * 360)
-							ui.Text(c, "正在加载邮件…").FontSize(12.5).TextColor(t.TextMuted)
+							ui.Text(c, "正在加载邮件…").FontSize(12).TextColor(t.TextMuted)
 						})
 					}
 				})
@@ -112,7 +119,7 @@ func (a *app) readingView(c *ui.Context) {
 			// message is opened. The attachments bar shows the progress.
 			a.ensureAttachments(msg)
 		}
-		body := ui.Column(c).Grow(1).Children(func() {
+		body := ui.Column(c).Grow(1).Shrink(1).MinHeight(0).Children(func() {
 			if a.richBody && strings.TrimSpace(msg.HTML) != "" && !isDraftMessage(*msg) {
 				a.richBodyView(c, msg)
 			} else {
@@ -133,14 +140,14 @@ func (a *app) readingView(c *ui.Context) {
 // Enter sends; the full compose window is still one toolbar click away.
 func (a *app) quickReplyBar(c *ui.Context, msg *Message) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(10, 24, 12, 24).Gap(5).
+	ui.Column(c).FillWidth().Shrink(0).Padding(12, 24).Gap(8).
 		Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		if a.quickReplyErr != "" {
-			ui.Text(c, a.quickReplyErr).FontSize(11.5).TextColor(t.Danger).Wrap()
+			ui.Text(c, a.quickReplyErr).FontSize(12).TextColor(t.Danger).Wrap()
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInput(c, &a.quickReply).Grow(1).
-				Placeholder("快速回复 " + msg.FromName + "…").FontSize(13)
+			input := uiField(c, &a.quickReply).Grow(1).Shrink(1)
+			input.Placeholder("快速回复 " + msg.FromName + "…")
 			if input.Submitted() {
 				a.sendQuickReply(msg)
 			}
@@ -148,7 +155,7 @@ func (a *app) quickReplyBar(c *ui.Context, msg *Message) {
 			if a.quickReplyBusy {
 				label = "发送中…"
 			}
-			send := ui.PrimaryButton(c, label).
+			send := ui.PrimaryButton(c, label).FontSize(14).Height(38).Radius(8).Shrink(0).
 				Disabled(a.quickReplyBusy || strings.TrimSpace(a.quickReply) == "")
 			if send.Clicked() {
 				a.sendQuickReply(msg)
@@ -256,8 +263,9 @@ func (a *app) sendQuickReply(msg *Message) {
 // plainBodyView is the quiet, selectable plain-text reader. It keeps the
 // message's paragraph rhythm and stays out of the way.
 func (a *app) plainBodyView(c *ui.Context, msg *Message) {
+	t := c.Theme()
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).MaxWidth(760).Padding(24, 28).Gap(14).Children(func() {
+		a.readerColumn(c).Padding(24).Gap(16).Children(func() {
 			body := strings.ReplaceAll(msg.Body, "\r\n", "\n")
 			if strings.TrimSpace(body) == "" && strings.TrimSpace(msg.HTML) != "" {
 				// An HTML-only message still reads as text when the reader
@@ -274,7 +282,7 @@ func (a *app) plainBodyView(c *ui.Context, msg *Message) {
 				a.plainParagraph(c, para)
 			}
 			if strings.TrimSpace(msg.Body) == "" {
-				ui.Text(c, "这封邮件没有可显示的正文。").FontSize(13).TextColor(c.Theme().TextMuted)
+				ui.Text(c, "这封邮件没有可显示的正文。").FontSize(14).TextColor(t.TextMuted)
 			}
 		})
 	})
@@ -286,7 +294,7 @@ func (a *app) plainParagraph(c *ui.Context, text string) {
 	t := c.Theme()
 	text = joinWrappedLinks(text)
 	matches := plainLinkRE.FindAllStringIndex(text, -1)
-	ui.RichText(c).FontSize(14).LineHeight(1.6).Selectable().Children(func() {
+	ui.RichText(c).FontSize(14).LineHeight(1.7).TextColor(t.Text).Selectable().Children(func() {
 		last := 0
 		for _, loc := range matches {
 			if loc[0] > last {
@@ -359,24 +367,24 @@ func (a *app) richBodyView(c *ui.Context, msg *Message) {
 		a.plainBodyView(c, msg)
 		return
 	}
-	ui.Column(c).Grow(1).Padding(12, 24).Children(func() {
+	a.readerColumn(c).Grow(1).Padding(16, 24).Children(func() {
 		theme := richtext.DefaultTheme(c.Theme())
 		theme.Link = c.Theme().Accent
-		theme.ParagraphSpacing = 0.55
+		theme.ParagraphSpacing = 0.6
 		theme.Headings = [6]richtext.HeadingStyle{
-			{Size: 1.35, Weight: 700, Top: 0.5, Bottom: 0.2},
-			{Size: 1.22, Weight: 700, Top: 0.45, Bottom: 0.18},
-			{Size: 1.12, Weight: 650, Top: 0.4, Bottom: 0.16},
-			{Size: 1.05, Weight: 650, Top: 0.35, Bottom: 0.14},
-			{Size: 1.0, Weight: 650, Top: 0.3, Bottom: 0.12},
-			{Size: 0.98, Weight: 650, Top: 0.25, Bottom: 0.1},
+			{Size: 1.4, Weight: 600, Top: 0.6, Bottom: 0.2},
+			{Size: 1.25, Weight: 600, Top: 0.5, Bottom: 0.2},
+			{Size: 1.12, Weight: 600, Top: 0.4, Bottom: 0.16},
+			{Size: 1.05, Weight: 600, Top: 0.35, Bottom: 0.14},
+			{Size: 1.0, Weight: 600, Top: 0.3, Bottom: 0.12},
+			{Size: 1.0, Weight: 600, Top: 0.25, Bottom: 0.1},
 		}
 		if hasRemote && !a.remoteImages[msg.ID] {
 			a.remoteImageBanner(c, msg)
 		}
 		richtext.EditorBase(c, doc, richtext.EditorOptions{
 			Label:    "邮件正文",
-			Font:     ui.Font{Size: 14, LineHeight: 1.55},
+			Font:     ui.Font{Size: 14, LineHeight: 1.65},
 			Theme:    theme,
 			ReadOnly: true,
 			OnLink: func(url string) {
@@ -417,68 +425,67 @@ func (a *app) attachmentsView(c *ui.Context, msg *Message) {
 			key = fmt.Sprintf("%s:%d", msg.AccountID, msg.UID)
 		}
 		t := c.Theme()
-		ui.Row(c).FillWidth().Padding(8, 24).Gap(8).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Padding(12, 24).Gap(8).AlignItems(ui.Center).
 			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Icon(c, icon("paperclip")).FontSize(13).TextColor(t.TextMuted)
+			ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
 			if a.loadingAttachments[key] || a.loadingBody[key] {
-				spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+				spin := ui.Icon(c, icon("loader-circle")).FontSize(14).TextColor(t.TextMuted)
 				spin.Rotate(spin.Loop("attach-spin", time.Second, ui.Linear) * 360)
-				ui.Text(c, "正在下载附件…").FontSize(11.5).TextColor(t.TextMuted)
+				ui.Text(c, "正在下载附件…").FontSize(12).TextColor(t.TextMuted)
 				return
 			}
 			if err := a.bodyErr[key]; err != "" {
-				ui.Text(c, err).FontSize(11.5).TextColor(t.Danger).Grow(1).SingleLine()
-				if ui.Button(c, "重试").FontSize(11).Clicked() {
+				ui.Text(c, err).FontSize(12).TextColor(t.Danger).Grow(1).SingleLine()
+				uiQuietButton(c, "重试", func() {
 					delete(a.bodyErr, key)
 					delete(a.loadingBody, key)
 					delete(a.loadingAttachments, key)
 					a.ensureAttachments(msg)
 					a.refresh()
-				}
+				})
 				return
 			}
-			ui.Text(c, "附件尚未下载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
-			if ui.Button(c, "下载附件").FontSize(11).Clicked() {
+			ui.Text(c, "附件尚未下载").FontSize(12).TextColor(t.TextMuted).Grow(1)
+			uiQuietButton(c, "下载附件", func() {
 				a.ensureAttachments(msg)
 				a.refresh()
-			}
+			})
 		})
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(12, 24, 16, 24).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	ui.Column(c).FillWidth().Padding(16, 32, 20, 32).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icon("paperclip")).FontSize(14).TextColor(t.TextMuted)
 			title := fmt.Sprintf("附件 · %d 个", len(files))
-			ui.Text(c, title).FontSize(12).Bold().TextColor(t.TextMuted)
+			ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(t.TextMuted)
 			ui.Spacer(c)
 		})
-		ui.Row(c).Wrap().Gap(8).Padding(8, 0, 0, 0).Children(func() {
+		ui.Row(c).Wrap().Gap(8).Padding(12, 0, 0, 0).Children(func() {
 			for _, att := range files {
 				att := att
-				card := ui.Box(c).Width(238).Padding(9).Radius(9).Border(1, t.Border)
-				bg := t.SurfaceHover
+				card := ui.Box(c).Width(248).Padding(12).Radius(12)
+				bg := uiMutedSurface(t)
 				if card.Hovered() {
 					bg = t.SurfacePressed
 				}
 				card.Background(card.AnimateColor("attach-bg-"+att.Filename, bg, motionAnim(motionStandard)))
-				hoverPose(card, card.Hovered())
 				card.Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(28, 28).Radius(7).Background(t.Surface).Center().Children(func() {
-							ui.Icon(c, icon(attachmentIcon(att))).FontSize(14).TextColor(t.TextMuted)
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(30, 30).Radius(8).Background(t.Surface).Center().Children(func() {
+							ui.Icon(c, icon(attachmentIcon(att))).FontSize(15).TextColor(t.TextMuted)
 						})
-						ui.Column(c).Grow(1).Gap(1).Children(func() {
-							ui.Text(c, att.Filename).FontSize(11.5).SingleLine()
-							ui.Text(c, formatBytes(att.Size)).FontSize(10.5).TextColor(t.TextMuted)
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ui.Text(c, att.Filename).FontSize(14).SingleLine()
+							ui.Text(c, formatBytes(att.Size)).FontSize(12).TextColor(t.TextMuted)
 						})
-						if ui.ButtonBase(c).Label("打开附件").Tooltip("打开").Width(24).Height(24).Center().Children(func() {
-							ui.Icon(c, icon("external-link")).FontSize(12).TextColor(t.TextMuted)
+						if ui.ButtonBase(c).Label("打开附件").Tooltip("打开").Width(28).Height(28).Center().Radius(8).Children(func() {
+							ui.Icon(c, icon("external-link")).FontSize(14).TextColor(t.TextMuted)
 						}).Clicked() {
 							a.openAttachment(msg, att)
 						}
-						if ui.ButtonBase(c).Label("保存附件").Tooltip("保存").Width(24).Height(24).Center().Children(func() {
-							ui.Icon(c, icon("download")).FontSize(12).TextColor(t.TextMuted)
+						if ui.ButtonBase(c).Label("保存附件").Tooltip("保存").Width(28).Height(28).Center().Radius(8).Children(func() {
+							ui.Icon(c, icon("download")).FontSize(14).TextColor(t.TextMuted)
 						}).Clicked() {
 							a.saveAttachment(msg, att)
 						}
@@ -491,31 +498,27 @@ func (a *app) attachmentsView(c *ui.Context, msg *Message) {
 
 func (a *app) remoteImageBanner(c *ui.Context, msg *Message) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 10).Radius(8).Background(t.SurfaceHover).Children(func() {
-		ui.Icon(c, icon("eye")).FontSize(13).TextColor(t.TextMuted)
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(8, 12).Radius(8).Background(uiMutedSurface(t)).Children(func() {
+		ui.Icon(c, icon("eye")).FontSize(14).TextColor(t.TextMuted)
 		if a.loadingRemote[msg.ID] {
-			ui.Text(c, "正在加载远程图片…").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
-			spin := ui.Icon(c, icon("loader-circle")).FontSize(13).TextColor(t.TextMuted)
+			ui.Text(c, "正在加载远程图片…").FontSize(12).TextColor(t.TextMuted).Grow(1)
+			spin := ui.Icon(c, icon("loader-circle")).FontSize(14).TextColor(t.TextMuted)
 			spin.Rotate(spin.Loop("remote-spin", time.Second, ui.Linear) * 360)
 			return
 		}
 		if a.remoteFailed[msg.ID] {
-			ui.Text(c, "远程图片未能加载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
-			if ui.Button(c, "重试").FontSize(11.5).Clicked() {
-				a.loadRemoteImages(msg)
-			}
+			ui.Text(c, "远程图片未能加载").FontSize(12).TextColor(t.TextMuted).Grow(1)
+			uiQuietButton(c, "重试", func() { a.loadRemoteImages(msg) })
 			return
 		}
-		ui.Text(c, "远程图片已阻止").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+		ui.Text(c, "远程图片已阻止").FontSize(12).TextColor(t.TextMuted).Grow(1)
 		if normalizeSenderEmail(msg.FromEmail) != "" && !a.isTrustedSender(msg.FromEmail) {
-			if ui.Button(c, "始终信任此发件人").FontSize(11.5).Clicked() {
+			uiQuietButton(c, "始终信任此发件人", func() {
 				a.trustSender(msg.FromEmail)
 				a.loadRemoteImages(msg)
-			}
+			})
 		}
-		if ui.Button(c, "显示图片").FontSize(11.5).Clicked() {
-			a.loadRemoteImages(msg)
-		}
+		uiQuietButton(c, "显示图片", func() { a.loadRemoteImages(msg) })
 	})
 }
 
@@ -730,13 +733,23 @@ func writeAttachmentTemp(att Attachment) (string, error) {
 func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) ui.Element {
 	t := c.Theme()
 	draft := isDraftMessage(*msg)
-	hdr := ui.Column(c).Padding(20, 24, 14, 28).Gap(12)
+	hdr := a.readerColumn(c).Padding(24, 24, 16, 24).Gap(16)
 	hdr.Children(func() {
 		// The subject gets the full width. Actions live on their own row so a
 		// long subject wraps naturally instead of being squeezed into a column
 		// one word wide by the toolbar.
-		ui.Row(c).AlignItems(ui.Start).Gap(10).Children(func() {
-			ui.Text(c, msg.Subject).FontSize(18).Bold().Wrap().Grow(1)
+		ui.Row(c).AlignItems(ui.Start).Gap(8).Children(func() {
+			ui.Text(c, msg.Subject).FontSize(20).FontWeight(600).LetterSpacing(-0.2).Wrap().Grow(1)
+			if strings.TrimSpace(msg.HTML) != "" && !draft {
+				label := "纯文本"
+				if !a.richBody {
+					label = "富文本"
+				}
+				uiQuietButton(c, label, func() {
+					a.richBody = !a.richBody
+					a.win.Invalidate()
+				})
+			}
 			if a.threadView && len(thread) > 1 {
 				ui.MenuButton(c, fmt.Sprintf("对话 %d 封", len(thread)), func(m *ui.Menu) {
 					for _, tm := range thread {
@@ -747,72 +760,63 @@ func (a *app) readingHeader(c *ui.Context, msg *Message, thread []Message) ui.El
 							a.refresh()
 						}
 					}
-				}).FontSize(11)
+				}).FontSize(12).Padding(4, 8)
 			}
 		})
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		// The sender block and the date share a row while the pane has room; when
+		// it narrows, the date wraps under the sender instead of squeezing it.
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
 			avatarName := msg.FromName
 			if draft {
 				avatarName = "草稿"
 			}
-			ui.Avatar(c, avatarName, nil).Size(38, 38)
-			ui.Column(c).Gap(2).Grow(1).Children(func() {
+			uiAvatar(c, avatarName, 32, false)
+			ui.Column(c).Gap(4).Grow(1).MinWidth(160).Shrink(1).Children(func() {
 				if draft {
-					ui.Text(c, "草稿").FontSize(13.5).Bold()
-					ui.Text(c, "收件人："+strings.Join(msg.To, "、")).FontSize(11.5).TextColor(t.TextMuted)
+					ui.Text(c, "草稿").FontSize(14).FontWeight(600).SingleLine()
+					ui.Text(c, "收件人："+strings.Join(msg.To, "、")).FontSize(12).TextColor(t.TextMuted).SingleLine()
 				} else {
-					ui.Text(c, msg.FromName).FontSize(13.5).Bold()
-					ui.Text(c, msg.FromEmail).FontSize(11.5).TextColor(t.TextMuted)
+					ui.Text(c, msg.FromName).FontSize(14).FontWeight(600).SingleLine()
+					ui.Text(c, msg.FromEmail).FontSize(12).TextColor(t.TextMuted).SingleLine()
 					if a.folderFor(msg) == "sent" && len(msg.To) > 0 {
 						// On sent mail the recipient is the address worth showing.
-						ui.Text(c, "收件人："+strings.Join(msg.To, "、")).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+						ui.Text(c, "收件人："+strings.Join(msg.To, "、")).FontSize(12).TextColor(t.TextMuted).SingleLine()
 					}
 				}
 			})
-			ui.Text(c, formatFullTime(msg.Date)).FontSize(11.5).TextColor(t.TextMuted)
+			ui.Text(c, formatFullTime(msg.Date)).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(0)
 		})
-		ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(4).Wrap().Children(func() {
 			if draft {
-				if ui.PrimaryButton(c, "继续编辑").FontSize(11.5).Clicked() {
+				if ui.PrimaryButton(c, "继续编辑").FontSize(14).Height(32).Radius(8).Clicked() {
 					a.openDraftMessage(msg)
 				}
-				if ui.Button(c, "删除草稿").FontSize(11.5).Clicked() {
+				uiQuietButton(c, "删除草稿", func() {
 					a.deleteDraft(draftIDFromMessage(*msg))
 					a.removeMessage(msg.ID)
 					a.status = "已删除草稿"
 					a.win.Invalidate()
-				}
+				})
 				return
 			}
-			a.readingAction(c, "reply", "回复", t.Text, func() { a.openReply(msg, false) })
-			a.readingAction(c, "reply-all", "全部回复", t.Text, func() { a.openReply(msg, true) })
-			a.readingAction(c, "forward", "转发", t.Text, func() { a.openForward(msg) })
-			starColor := t.Text
+			a.readingAction(c, "reply", "回复", t.TextMuted, func() { a.openReply(msg, false) })
+			a.readingAction(c, "reply-all", "全部回复", t.TextMuted, func() { a.openReply(msg, true) })
+			a.readingAction(c, "forward", "转发", t.TextMuted, func() { a.openForward(msg) })
+			starColor := t.TextMuted
 			if msg.Starred {
 				starColor = t.Warning
 			}
 			a.readingAction(c, "star", "切换星标", starColor, func() { a.toggleStarByID(msg.ID) })
-			a.readingAction(c, "mail", "标记未读", t.Text, func() { a.setSeenByID(msg, false) })
+			a.readingAction(c, "mail", "标记未读", t.TextMuted, func() { a.setSeenByID(msg, false) })
 			if a.folderFor(msg) != "trash" {
-				a.readingAction(c, "archive", "归档", t.Text, func() { a.moveMessage(msg, "archive") })
+				a.readingAction(c, "archive", "归档", t.TextMuted, func() { a.moveMessage(msg, "archive") })
 			}
 			deleteLabel := "删除"
 			if a.folderFor(msg) == "trash" {
 				deleteLabel = "永久删除"
 			}
-			a.readingAction(c, "trash-2", deleteLabel, t.Text, func() { a.moveMessage(msg, "trash") })
+			a.readingAction(c, "trash-2", deleteLabel, t.TextMuted, func() { a.moveMessage(msg, "trash") })
 			a.readingMoveAction(c, msg)
-			ui.Spacer(c)
-			if strings.TrimSpace(msg.HTML) != "" {
-				label := "纯文本"
-				if !a.richBody {
-					label = "富文本"
-				}
-				if ui.Button(c, label).FontSize(11).Padding(4, 8).Clicked() {
-					a.richBody = !a.richBody
-					a.win.Invalidate()
-				}
-			}
 		})
 	})
 	return hdr
@@ -851,7 +855,7 @@ func (a *app) threadCardsView(c *ui.Context, msg *Message, thread []Message) {
 	visible, hiddenCount := visibleThreadCards(earlier, expanded)
 	t := c.Theme()
 
-	ui.Column(c).FillWidth().Padding(10, 24, 10, 28).Gap(6).
+	ui.Column(c).FillWidth().Padding(12, 24).Gap(4).
 		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		if hiddenCount > 0 {
 			a.threadExpandPill(c, anchorKey, hiddenCount, expanded)
@@ -871,16 +875,16 @@ func (a *app) threadExpandPill(c *ui.Context, anchorKey string, hiddenCount int,
 		iconName = "chevron-down"
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-		pill := ui.ButtonBase(c).Label(label).Padding(4, 10).Radius(999).
-			Border(1, t.Border).Gap(5).AlignItems(ui.Center)
-		bg := t.Surface
+		pill := ui.ButtonBase(c).Label(label).Padding(4, 12).Radius(999).
+			Border(1, t.Border).Gap(8).AlignItems(ui.Center)
+		bg := ui.Transparent
 		if pill.Hovered() {
 			bg = t.SurfaceHover
 		}
-		pill.Background(pill.AnimateColor("thread-pill-"+anchorKey, bg, ui.Animation{Duration: 120 * time.Millisecond})).
+		pill.Background(pill.AnimateColor("thread-pill-"+anchorKey, bg, ui.Animation{Duration: motionFast, Ease: motionEase})).
 			Children(func() {
 				ui.Icon(c, icon(iconName)).FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
 			})
 		if pill.Clicked() {
 			a.toggleThreadExpanded(anchorKey)
@@ -902,25 +906,24 @@ func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
 	if preview != "" {
 		cardLabel = sender + " " + preview
 	}
-	card := ui.ButtonBase(c).Label(cardLabel).FillWidth().Padding(7, 12).Radius(8).
-		Border(1, t.Border).Gap(8).AlignItems(ui.Center)
-	bg := t.Surface
+	card := ui.ButtonBase(c).Label(cardLabel).FillWidth().Padding(8, 12).Radius(8).
+		Gap(12).AlignItems(ui.Center)
+	bg := ui.Transparent
 	if card.Hovered() {
 		bg = t.SurfaceHover
 	}
 	animKey := fmt.Sprintf("thread-card-%s-%d", tm.ID, index)
 	card.Background(card.AnimateColor(animKey, bg, motionAnim(motionFast)))
-	hoverPose(card, card.Hovered())
 	card.
 		Children(func() {
-			ui.Avatar(c, msgAvatarName(tm), nil).Size(24, 24)
-			nameColor := t.Text.Mix(t.TextMuted, 0.32)
+			uiAvatar(c, msgAvatarName(tm), 26, tm.Unread)
+			nameColor := t.Text.Mix(t.TextMuted, 0.45)
 			if tm.Unread {
 				nameColor = t.Text
 			}
-			name := ui.Text(c, sender).FontSize(12.5).TextColor(nameColor).SingleLine().MaxWidth(160).Shrink(0)
+			name := ui.Text(c, sender).FontSize(14).TextColor(nameColor).SingleLine().MaxWidth(180).Shrink(0)
 			if tm.Unread {
-				name.Bold()
+				name.FontWeight(600)
 			}
 			if preview != "" {
 				ui.Text(c, preview).FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
@@ -928,9 +931,9 @@ func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
 				ui.Spacer(c)
 			}
 			if tm.HasFiles {
-				ui.Icon(c, icon("paperclip")).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(c, icon("paperclip")).FontSize(13).TextColor(t.TextMuted).Shrink(0)
 			}
-			ui.Text(c, formatListTime(tm.Date)).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, formatListTime(tm.Date)).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 		})
 	if card.Clicked() {
 		a.threadFocusID = tm.ID
@@ -940,14 +943,14 @@ func (a *app) threadCardRow(c *ui.Context, tm Message, index int) {
 
 // readingAction is a compact icon button for the reader's action row.
 func (a *app) readingAction(c *ui.Context, iconName, label string, color ui.Color, fn func()) {
-	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(30).Height(30).Center().Radius(7)
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).Width(32).Height(32).Center().Radius(8)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = c.Theme().SurfaceHover
 	}
 	b.Background(b.AnimateColor("reading-action-bg", bg, motionAnim(motionFast)))
 	b.Children(func() {
-		ui.Icon(c, icon(iconName)).FontSize(15).TextColor(color)
+		ui.Icon(c, icon(iconName)).FontSize(16).TextColor(color)
 	})
 	if b.Clicked() {
 		fn()
@@ -957,14 +960,14 @@ func (a *app) readingAction(c *ui.Context, iconName, label string, color ui.Colo
 // readingMoveAction is the icon form of the folder menu, matching the other
 // reader actions instead of adding a text button to the row.
 func (a *app) readingMoveAction(c *ui.Context, msg *Message) {
-	b := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(30).Height(30).Center().Radius(7)
+	b := ui.ButtonBase(c).Label("移动").Tooltip("移动到文件夹").Width(32).Height(32).Center().Radius(8)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = c.Theme().SurfaceHover
 	}
 	b.Background(b.AnimateColor("reading-action-bg", bg, motionAnim(motionFast)))
 	b.Children(func() {
-		ui.Icon(c, icon("folder")).FontSize(15).TextColor(c.Theme().Text)
+		ui.Icon(c, icon("folder")).FontSize(16).TextColor(c.Theme().TextMuted)
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		a.moveMenuItems(m, msg)

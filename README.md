@@ -42,8 +42,14 @@ Website and Windows download: https://aemail.bdprk.com
   hover archive/delete actions on message rows.
 - Multi-select in the message list with bulk read/unread, star, archive,
   delete, and move actions. Link context menus copy the link target.
-- QQ Mail, Foxmail, 163, 126, and yeah.net support through provider
-  authorization codes (the value users normally call the "client password").
+- QQ Mail and Foxmail sign in with a QR code: scan with mobile QQ and AE Mail
+  switches the IMAP/SMTP service on and fills the 16-character authorization
+  code automatically. 163, 126, and yeah.net still take the authorization code
+  directly (the value users normally call the "client password").
+- Gmail signs in with a Google account once an OAuth client is available: the
+  client comes from Settings, a build-time/env value, or a `client_secret.json`
+  dropped next to `accounts.json`. Without one, the app-password shortcut is
+  still there.
 - Native light, dark, and follow-system themes, Chinese UI, and a custom-drawn
   title bar whose minimize, maximize, and close buttons scale correctly at
   100%, 125%, and 150% display scaling.

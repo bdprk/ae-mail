@@ -540,3 +540,103 @@ func TestClientDeleteAndEmptyFolder(t *testing.T) {
 		t.Fatalf("after EmptyFolder SyncFolder() returned %d messages, want 0", len(summaries))
 	}
 }
+
+func TestClientMoveBatchFallbackAndSetFlagBatch(t *testing.T) {
+	for _, withMoveCap := range []bool{false, true} {
+		name := "without_move_cap"
+		if withMoveCap {
+			name = "with_move_cap"
+		}
+		t.Run(name, func(t *testing.T) {
+			memoryServer := imapmemserver.New()
+			memoryServer.AddUser(imapmemserver.NewUser("alice", "secret"))
+			caps := imap.CapSet{
+				imap.CapIMAP4rev1: {},
+				imap.CapUIDPlus:   {},
+			}
+			if withMoveCap {
+				caps[imap.CapMove] = struct{}{}
+			}
+			server := imapserver.New(&imapserver.Options{
+				NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+					return memoryServer.NewSession(), nil, nil
+				},
+				Caps:         caps,
+				InsecureAuth: true,
+			})
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			go func() { _ = server.Serve(listener) }()
+			defer server.Close()
+
+			tcpAddress := listener.Addr().(*net.TCPAddr)
+			account := Account{
+				Email:    "alice@example.com",
+				Username: "alice",
+				Auth:     "password",
+				Provider: "custom",
+				IMAP:     Server{Host: tcpAddress.IP.String(), Port: tcpAddress.Port, TLS: TLSNone},
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			client, err := Connect(ctx, account, "secret")
+			if err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			defer client.Close()
+
+			if err := client.CreateFolder(ctx, "INBOX"); err != nil {
+				t.Fatalf("CreateFolder(INBOX) error = %v", err)
+			}
+			if err := client.CreateFolder(ctx, "Trash"); err != nil {
+				t.Fatalf("CreateFolder(Trash) error = %v", err)
+			}
+			for i := 1; i <= 3; i++ {
+				raw := fmt.Sprintf("From: Alice <alice@example.com>\r\nSubject: Batch %d\r\nMessage-ID: <batch-%d@example.com>\r\n\r\nBody %d\r\n", i, i, i)
+				if err := client.Append(ctx, "INBOX", []byte(raw), nil); err != nil {
+					t.Fatalf("Append(%d) error = %v", i, err)
+				}
+			}
+
+			inboxMsgs, err := client.SyncFolder(ctx, "INBOX", 10)
+			if err != nil || len(inboxMsgs) != 3 {
+				t.Fatalf("SyncFolder(INBOX) = %d, err = %v", len(inboxMsgs), err)
+			}
+			uids := []uint32{inboxMsgs[0].UID, inboxMsgs[1].UID, inboxMsgs[2].UID}
+
+			if err := client.SetFlagBatch(ctx, "INBOX", uids, "seen", true); err != nil {
+				t.Fatalf("SetFlagBatch() error = %v", err)
+			}
+			afterFlag, err := client.SyncFolder(ctx, "INBOX", 10)
+			if err != nil {
+				t.Fatalf("SyncFolder after flag error = %v", err)
+			}
+			for _, m := range afterFlag {
+				if !m.Seen {
+					t.Errorf("message UID %d not marked Seen", m.UID)
+				}
+			}
+
+			if err := client.MoveBatch(ctx, "INBOX", uids, "Trash"); err != nil {
+				t.Fatalf("MoveBatch() error = %v", err)
+			}
+			inboxAfter, err := client.SyncFolder(ctx, "INBOX", 10)
+			if err != nil {
+				t.Fatalf("SyncFolder(INBOX) after move error = %v", err)
+			}
+			if len(inboxAfter) != 0 {
+				t.Fatalf("INBOX has %d messages after MoveBatch, want 0", len(inboxAfter))
+			}
+			trashAfter, err := client.SyncFolder(ctx, "Trash", 10)
+			if err != nil {
+				t.Fatalf("SyncFolder(Trash) after move error = %v", err)
+			}
+			if len(trashAfter) != 3 {
+				t.Fatalf("Trash has %d messages after MoveBatch, want 3", len(trashAfter))
+			}
+		})
+	}
+}

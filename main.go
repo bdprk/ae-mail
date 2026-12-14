@@ -40,7 +40,7 @@ func main() {
 			TitleBarStyle:     mygo.TitleBarHidden,
 			TitleBarHeight:    captionStripHeight,
 			HideWindowButtons: true,
-			BackgroundColor:   "light-dark(#fafaf8, #161719)",
+			BackgroundColor:   "light-dark(#ffffff, #0e0e10)",
 			Content:           ui.View(func(c *ui.Context) { rootView(c) }),
 		})
 		a.win.OnClosed(func() { a.closed = true })

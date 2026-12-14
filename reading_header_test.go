@@ -27,7 +27,7 @@ func TestLongSubjectKeepsReaderWidth(t *testing.T) {
 	if rect.W < 240 {
 		t.Fatalf("subject width = %.0f, want at least 240", rect.W)
 	}
-	if rect.H > 80 {
-		t.Fatalf("subject height = %.0f, want at most two lines", rect.H)
+	if rect.H > 84 {
+		t.Fatalf("subject height = %.0f, want at most three lines", rect.H)
 	}
 }

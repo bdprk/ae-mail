@@ -327,17 +327,17 @@ func (a *app) readingSnoozeAction(c *ui.Context, msg *Message) {
 	}
 	snoozed := a.isSnoozed(msg.ID)
 	tooltip := "稍后提醒"
-	iconColor := c.Theme().Text
+	iconColor := c.Theme().TextMuted
 	if snoozed {
 		tooltip = "已稍后提醒"
 		iconColor = c.Theme().Accent
 	}
-	b := ui.ButtonBase(c).Label("稍后提醒").Tooltip(tooltip).Width(30).Height(30).Center().Radius(7)
+	b := ui.ButtonBase(c).Label("稍后提醒").Tooltip(tooltip).Width(32).Height(32).Center().Radius(8)
 	if b.Hovered() {
 		b.Background(c.Theme().SurfaceHover)
 	}
 	b.Children(func() {
-		ui.Icon(c, icon("clock")).FontSize(15).TextColor(iconColor)
+		ui.Icon(c, icon("clock")).FontSize(16).TextColor(iconColor)
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		a.snoozeMenuItems(m, msg)
@@ -374,25 +374,23 @@ func (a *app) snoozedBar(c *ui.Context) {
 	if a.showSnoozed {
 		label = fmt.Sprintf("正在查看稍后提醒（%d 封）", count)
 	}
-	ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center).
-		Background(ui.RGBA(47, 111, 237, 0.08)).
+	ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).
+		Background(uiAccentSoft(t)).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, icon("clock")).FontSize(13).TextColor(t.Accent)
-		ui.Text(c, label).FontSize(11.5).TextColor(t.Text).Grow(1).SingleLine()
+		ui.Icon(c, icon("clock")).FontSize(14).TextColor(uiAccentOnSoft(t))
+		ui.Text(c, label).FontSize(12).TextColor(t.Text).Grow(1).SingleLine()
 		toggleLabel := "查看"
 		if a.showSnoozed {
 			toggleLabel = "返回"
 		}
-		if ui.Button(c, toggleLabel).FontSize(11).Padding(3, 8).Clicked() {
+		uiQuietButton(c, toggleLabel, func() {
 			a.showSnoozed = !a.showSnoozed
 			a.selected = 0
 			a.selectedIDs.Clear()
 			a.refresh()
-		}
+		})
 		if count > 0 {
-			if ui.Button(c, "全部恢复").FontSize(11).Padding(3, 8).Clicked() {
-				a.unsnoozeAll()
-			}
+			uiQuietButton(c, "全部恢复", a.unsnoozeAll)
 		}
 	})
 }

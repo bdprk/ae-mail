@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0（未发布）
+
+- **QQ 邮箱扫码登录**：登录页填 QQ 地址后出现“扫码登录 QQ 邮箱”。手机 QQ
+  扫码确认后，客户端用网页会话自动开启 POP3/IMAP/SMTP 服务并把 16 位授权码
+  填进登录流程；授权码仍会经过一次真实 IMAP 校验才写账户。二维码过期自动
+  刷新两次，失败按原因给中文提示，控制台拿不到码时退回手动粘贴。
+- **Gmail 直接用 Google 账号登录**：Google OAuth 客户端按“设置里保存的 →
+  构建时注入/环境变量 → 数据目录里的 `client_secret.json` /
+  `google-oauth.json`”解析，配好一次以后 Gmail 登录按钮默认走 Google 授权，
+  不再要求每次手打客户端 ID。新增客户端文件支持 Google Console 原样下载的
+  JSON、`impersonate_thunderbird` 与自定义 UA。
+- **OAuth 失败可读**：`invalid_client`、`redirect_uri_mismatch`、
+  `access_denied`、`invalid_grant`、`invalid_scope` 等错误翻译成具体处理
+  步骤，不再只甩一段原始报文。
+- 新增测试：QQ 扫码全链路 mock（ptqrshow → 66/67/0 → sid → 授权码）、
+  授权码解析、OAuth 客户端文件优先级、QQ 卡片与 Gmail 按钮渲染。
+
 ## 1.1.9
 
 - **正文切换有过渡**：切换「纯文本 / 富文本」时正文淡入并轻微上移，不再

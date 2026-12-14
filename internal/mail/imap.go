@@ -456,54 +456,93 @@ func (c *Client) fetchSummaries(folder string, uids []imap.UID) ([]MessageSummar
 		bodyStructures[summary.UID] = buffer.BodyStructure
 	}
 
+	// Previews are small BODY.PEEK fetches, but they used to run one command
+	// per message. Every command costs a round trip, so a 90-message inbox
+	// spent well over a minute on them and blew the sync deadline. Group the
+	// messages by the body part that feeds their preview and fetch each group
+	// in one command: an inbox usually collapses to a handful of requests.
+	type previewTarget struct {
+		uid    imap.UID
+		isHTML bool
+	}
+	type previewGroup struct {
+		part    *bodyPart
+		targets []previewTarget
+	}
+	groups := make(map[string]*previewGroup)
+	groupOrder := make([]string, 0, 4)
+	indexByUID := make(map[imap.UID]int, len(summaries))
 	for i := range summaries {
+		indexByUID[imap.UID(summaries[i].UID)] = i
 		part, isHTML := previewPart(bodyStructures[summaries[i].UID])
 		if part == nil {
 			continue
 		}
-		previewBytes, previewErr := c.fetchPartialSection(imap.UID(summaries[i].UID), part.Path)
-		if previewErr != nil {
+		key := previewPartKey(part.Path)
+		group := groups[key]
+		if group == nil {
+			group = &previewGroup{part: part}
+			groups[key] = group
+			groupOrder = append(groupOrder, key)
+		}
+		group.targets = append(group.targets, previewTarget{uid: imap.UID(summaries[i].UID), isHTML: isHTML})
+	}
+	for _, key := range groupOrder {
+		group := groups[key]
+		var set imap.UIDSet
+		for _, target := range group.targets {
+			set.AddNum(target.uid)
+		}
+		section := &imap.FetchItemBodySection{
+			Part:    group.part.Path,
+			Partial: &imap.SectionPartial{Offset: 0, Size: previewFetchBytes},
+			Peek:    true,
+		}
+		if len(group.part.Path) == 0 {
+			section.Specifier = imap.PartSpecifierText
+		}
+		buffers, err := c.conn.Fetch(set, &imap.FetchOptions{
+			UID:         true,
+			BodySection: []*imap.FetchItemBodySection{section},
+		}).Collect()
+		if err != nil {
+			// Previews are a nicety; the rest of the list is still useful.
 			continue
 		}
-		summaries[i].Preview = previewText(previewBytes, part, isHTML)
+		previews := make(map[imap.UID][]byte, len(buffers))
+		for _, buffer := range buffers {
+			if buffer == nil {
+				continue
+			}
+			if data := buffer.FindBodySection(section); len(data) > 0 {
+				previews[buffer.UID] = data
+			}
+		}
+		for _, target := range group.targets {
+			data := previews[target.uid]
+			if len(data) == 0 {
+				continue
+			}
+			summaries[indexByUID[target.uid]].Preview = previewText(data, group.part, target.isHTML)
+		}
 	}
 	return summaries, nil
 }
 
-// fetchPartialSection fetches a small BODY.PEEK partial for one message. The
-// caller must hold the client lock through do.
-func (c *Client) fetchPartialSection(uid imap.UID, partPath []int) ([]byte, error) {
-	section := &imap.FetchItemBodySection{
-		Part:    partPath,
-		Partial: &imap.SectionPartial{Offset: 0, Size: previewFetchBytes},
-		Peek:    true,
+// previewPartKey identifies the body part a preview comes from. Messages that
+// share a key can share one fetch command.
+func previewPartKey(path []int) string {
+	if len(path) == 0 {
+		return "TEXT"
 	}
-	if len(partPath) == 0 {
-		section.Specifier = imap.PartSpecifierText
-	}
-	command := c.conn.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{
-		UID:         true,
-		BodySection: []*imap.FetchItemBodySection{section},
-	})
-	closed := false
-	defer func() {
-		if !closed && command != nil {
-			_ = command.Close()
+	var key strings.Builder
+	for i, part := range path {
+		if i > 0 {
+			key.WriteByte('.')
 		}
-	}()
-	message := command.Next()
-	if message == nil {
-		return nil, ErrMessageNotFound
+		key.WriteString(strconv.Itoa(part))
 	}
-	buffer, err := message.Collect()
-	if err != nil {
-		return nil, err
-	}
-	closed = true
-	if err := command.Close(); err != nil {
-		return nil, err
-	}
-	return buffer.FindBodySection(section), nil
+	return key.String()
 }
 
 // FetchMessage fetches and parses a full message. When markSeen is true the
@@ -625,6 +664,14 @@ func (c *Client) FetchMessage(ctx context.Context, folder string, uid uint32, ma
 // "seen" and "flagged" are accepted, as are raw flags such as "\\Seen" or
 // "$Forwarded".
 func (c *Client) SetFlag(ctx context.Context, folder string, uid uint32, flag string, value bool) error {
+	return c.SetFlagBatch(ctx, folder, []uint32{uid}, flag, value)
+}
+
+// SetFlagBatch adds or removes an IMAP flag on multiple messages in one UID STORE command.
+func (c *Client) SetFlagBatch(ctx context.Context, folder string, uids []uint32, flag string, value bool) error {
+	if len(uids) == 0 {
+		return nil
+	}
 	imapFlag, err := normalizeFlag(flag)
 	if err != nil {
 		return err
@@ -637,7 +684,8 @@ func (c *Client) SetFlag(ctx context.Context, folder string, uid uint32, flag st
 		if value {
 			operation = imap.StoreFlagsAdd
 		}
-		command := c.conn.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{
+		set := uidSetFromUint32(uids)
+		command := c.conn.Store(set, &imap.StoreFlags{
 			Op:     operation,
 			Silent: true,
 			Flags:  []imap.Flag{imapFlag},
@@ -646,22 +694,60 @@ func (c *Client) SetFlag(ctx context.Context, folder string, uid uint32, flag st
 	})
 }
 
-// Move moves one message to another folder. The go-imap client falls back to
-// COPY + STORE + EXPUNGE when the server does not support MOVE.
+// Move moves one message to another folder.
 func (c *Client) Move(ctx context.Context, folder string, uid uint32, destination string) error {
+	return c.MoveBatch(ctx, folder, []uint32{uid}, destination)
+}
+
+// MoveBatch moves multiple messages to another folder in one operation.
+// Uses RFC 6851 UID MOVE when advertised; otherwise falls back to
+// UID COPY + UID STORE (\Deleted) + UID EXPUNGE/EXPUNGE.
+func (c *Client) MoveBatch(ctx context.Context, folder string, uids []uint32, destination string) error {
 	if strings.TrimSpace(destination) == "" {
 		return fmt.Errorf("%w: destination folder is empty", ErrInvalidAccount)
+	}
+	if len(uids) == 0 {
+		return nil
 	}
 	return c.do(ctx, func() error {
 		if _, selectErr := c.conn.Select(folder, nil).Wait(); selectErr != nil {
 			return fmt.Errorf("mail: select folder %q: %w", folder, selectErr)
 		}
-		_, moveErr := c.conn.Move(imap.UIDSetNum(imap.UID(uid)), destination).Wait()
-		if moveErr != nil {
-			return fmt.Errorf("mail: move message %d from %q to %q: %w", uid, folder, destination, moveErr)
+		set := uidSetFromUint32(uids)
+		if c.caps.Has(imap.CapMove) || c.caps.Has(imap.CapIMAP4rev2) {
+			if _, moveErr := c.conn.Move(set, destination).Wait(); moveErr == nil {
+				return nil
+			}
+		}
+		if _, copyErr := c.conn.Copy(set, destination).Wait(); copyErr != nil {
+			return fmt.Errorf("mail: move messages from %q to %q (copy): %w", folder, destination, copyErr)
+		}
+		if storeErr := c.conn.Store(set, &imap.StoreFlags{
+			Op:     imap.StoreFlagsAdd,
+			Silent: true,
+			Flags:  []imap.Flag{imap.FlagDeleted},
+		}, nil).Close(); storeErr != nil {
+			return fmt.Errorf("mail: move messages from %q to %q (store deleted): %w", folder, destination, storeErr)
+		}
+		if c.caps.Has(imap.CapUIDPlus) {
+			if expungeErr := c.conn.UIDExpunge(set).Close(); expungeErr != nil {
+				return fmt.Errorf("mail: move messages from %q to %q (uid expunge): %w", folder, destination, expungeErr)
+			}
+			return nil
+		}
+		if expungeErr := c.conn.Expunge().Close(); expungeErr != nil {
+			return fmt.Errorf("mail: move messages from %q to %q (expunge): %w", folder, destination, expungeErr)
 		}
 		return nil
 	})
+}
+
+func uidSetFromUint32(uids []uint32) imap.UIDSet {
+	var set imap.UIDSet
+	for _, uid := range uids {
+		set.AddNum(imap.UID(uid))
+	}
+	return set
 }
 
 // Delete removes messages for good: it flags them \Deleted and expunges

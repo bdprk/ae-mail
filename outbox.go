@@ -158,14 +158,12 @@ func (a *app) sendUndoBar(c *ui.Context) {
 		remaining = 1
 	}
 	bar := ui.Row(c).FillWidth().Padding(7, 16).Gap(8).AlignItems(ui.Center).
-		Background(ui.RGBA(47, 111, 237, 0.10))
+		Background(uiAccentSoft(t))
 	bar.Children(func() {
-		ui.Icon(c, icon("send")).FontSize(13).TextColor(t.Accent)
+		ui.Icon(c, icon("send")).FontSize(14).TextColor(uiAccentOnSoft(t))
 		ui.Text(c, fmt.Sprintf("%d 秒后发送「%s」", remaining, truncate(a.sendUndo.subject, 22))).
-			FontSize(11.5).TextColor(t.Text).Grow(1).SingleLine()
-		if ui.Button(c, "撤销").FontSize(11).Padding(3, 8).Clicked() {
-			a.undoPendingSend()
-		}
+			FontSize(12).TextColor(t.Text).Grow(1).SingleLine()
+		uiQuietButton(c, "撤销", a.undoPendingSend)
 	})
 	enterPose(c, bar, "send-undo-bar", 4)
 }

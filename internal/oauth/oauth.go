@@ -67,6 +67,12 @@ type Config struct {
 	ClientSecret string
 	Scopes       []string
 
+	// UserAgent overrides the User-Agent sent to the token endpoint. It is
+	// normally empty; it matters when the client credentials belong to a
+	// registered desktop application whose server-side policy looks at the
+	// client identity, and it lets a drop-in client file impersonate one.
+	UserAgent string
+
 	// AuthEndpoint and TokenEndpoint optionally override the provider
 	// defaults. They are intended for tests and for private deployments
 	// such as national clouds. Leave them empty to use the standard
@@ -80,7 +86,10 @@ type Config struct {
 // Google treats the client secret embedded in installed applications as
 // non-secret, but PKCE is still used. The https://mail.google.com/ scope is
 // restricted: a published app needs Google OAuth verification (and usually
-// a CASA security assessment) before non-test users can consent to it.
+// a CASA security assessment) before non-test users can consent to it. An
+// OAuth client left in "Testing" with the mailbox added as a test user works
+// without verification, which is the supported zero-cost path for a personal
+// build of a desktop client.
 func GoogleConfig(clientID, clientSecret string) Config {
 	return Config{
 		Provider:     Google,
@@ -124,6 +133,45 @@ const BuiltinMicrosoftClientID = "d3590ed6-52b3-4102-aeff-aad2292ab01c"
 // client. It has no secret; public clients must not send one.
 func MicrosoftBuiltinConfig() Config {
 	return MicrosoftConfig(BuiltinMicrosoftClientID)
+}
+
+// BuiltinGoogleClientID and BuiltinGoogleClientSecret are the Google desktop
+// client credentials a build can embed, so Gmail sign-in works without the
+// user pasting anything. Set them with
+//
+//	-ldflags "-X ae-mail/internal/oauth.BuiltinGoogleClientID=... -X ae-mail/internal/oauth.BuiltinGoogleClientSecret=..."
+//
+// or leave them empty and drop a google-oauth.json next to accounts.json.
+// The secret of an installed application is not confidential; PKCE still
+// protects the code exchange.
+var (
+	BuiltinGoogleClientID     string
+	BuiltinGoogleClientSecret string
+)
+
+// ThunderbirdUA is the User-Agent Thunderbird sends. Some Google client
+// registrations are bound to the application that owns them; a drop-in file
+// can set this so token calls are consistent with the client identity.
+const ThunderbirdUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Thunderbird/128.0"
+
+// GoogleBuiltinConfig returns the embedded Gmail client when a build or the
+// environment supplied one.
+func GoogleBuiltinConfig() (Config, bool) {
+	id := strings.TrimSpace(BuiltinGoogleClientID)
+	secret := strings.TrimSpace(BuiltinGoogleClientSecret)
+	if id == "" || secret == "" {
+		return Config{}, false
+	}
+	return GoogleConfig(id, secret), true
+}
+
+// GoogleImpersonatingConfig returns a Gmail client that also presents the
+// Thunderbird User-Agent, for a registration that expects its original
+// desktop application.
+func GoogleImpersonatingConfig(clientID, clientSecret string) Config {
+	cfg := GoogleConfig(clientID, clientSecret)
+	cfg.UserAgent = ThunderbirdUA
+	return cfg
 }
 
 // Tokens is the result of a successful authorization code exchange or
@@ -384,6 +432,9 @@ func requestTokens(ctx context.Context, cfg Config, form url.Values) (*Tokens, e
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", cfg.UserAgent)
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

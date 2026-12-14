@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"ae-mail/internal/oauth"
@@ -29,19 +31,93 @@ func envOr(value, key string) string {
 	return value
 }
 
-func (a *app) googleOAuthConfig() (oauth.Config, bool) {
-	id := envOr(GoogleClientID, "AE_GOOGLE_CLIENT_ID")
-	if strings.TrimSpace(a.oauthGoogleID) != "" {
-		id = strings.TrimSpace(a.oauthGoogleID)
-	}
-	secret := envOr(GoogleClientSecret, "AE_GOOGLE_CLIENT_SECRET")
-	if strings.TrimSpace(a.oauthGoogleSecret) != "" {
-		secret = strings.TrimSpace(a.oauthGoogleSecret)
-	}
-	if id == "" || secret == "" {
+// googleClientFile mirrors the JSON Google Cloud Console hands out, as well as
+// the flatter shape this app writes itself. Supporting the console file means
+// the user downloads client_secret.json once, drops it in the data folder, and
+// never types a client ID again.
+type googleClientFile struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	UserAgent    string `json:"user_agent"`
+	Impersonate  bool   `json:"impersonate_thunderbird"`
+	Installed    *struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	} `json:"installed"`
+	Web *struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	} `json:"web"`
+}
+
+// googleClientFileNames are looked up next to accounts.json, in order. The
+// second name is the file Google Cloud Console downloads verbatim.
+var googleClientFileNames = []string{"google-oauth.json", "client_secret.json"}
+
+// loadGoogleClientFile reads a drop-in Google OAuth client. It returns false
+// when no usable file exists, which keeps Gmail on the app-password path.
+func (a *app) loadGoogleClientFile() (oauth.Config, bool) {
+	path := a.statePath()
+	if path == "" {
 		return oauth.Config{}, false
 	}
-	return oauth.GoogleConfig(id, secret), true
+	dir := filepath.Dir(path)
+	for _, name := range googleClientFileNames {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		var file googleClientFile
+		if err := json.Unmarshal(data, &file); err != nil {
+			continue
+		}
+		id, secret := file.ClientID, file.ClientSecret
+		if id == "" && file.Installed != nil {
+			id, secret = file.Installed.ClientID, file.Installed.ClientSecret
+		}
+		if id == "" && file.Web != nil {
+			id, secret = file.Web.ClientID, file.Web.ClientSecret
+		}
+		id, secret = strings.TrimSpace(id), strings.TrimSpace(secret)
+		if id == "" || secret == "" {
+			continue
+		}
+		if file.Impersonate || strings.TrimSpace(file.UserAgent) != "" {
+			cfg := oauth.GoogleImpersonatingConfig(id, secret)
+			if ua := strings.TrimSpace(file.UserAgent); ua != "" {
+				cfg.UserAgent = ua
+			}
+			return cfg, true
+		}
+		return oauth.GoogleConfig(id, secret), true
+	}
+	return oauth.Config{}, false
+}
+
+// googleOAuthConfig resolves the Gmail client in this order:
+//
+//  1. the client saved through Settings (the user's own registration),
+//  2. a build-time client (ldflags) or the AE_GOOGLE_CLIENT_ID/SECRET
+//     environment pair,
+//  3. a google-oauth.json / client_secret.json dropped next to accounts.json.
+//
+// The first two let a personal build ship a working "使用 Google 账号登录"
+// button with no setup at all; the third is the zero-rebuild path.
+func (a *app) googleOAuthConfig() (oauth.Config, bool) {
+	id := strings.TrimSpace(a.oauthGoogleID)
+	secret := strings.TrimSpace(a.oauthGoogleSecret)
+	if id != "" && secret != "" {
+		return oauth.GoogleConfig(id, secret), true
+	}
+	buildID := envOr(GoogleClientID, "AE_GOOGLE_CLIENT_ID")
+	buildSecret := envOr(GoogleClientSecret, "AE_GOOGLE_CLIENT_SECRET")
+	if strings.TrimSpace(buildID) != "" && strings.TrimSpace(buildSecret) != "" {
+		return oauth.GoogleConfig(strings.TrimSpace(buildID), strings.TrimSpace(buildSecret)), true
+	}
+	if cfg, ok := oauth.GoogleBuiltinConfig(); ok {
+		return cfg, true
+	}
+	return a.loadGoogleClientFile()
 }
 
 func (a *app) microsoftOAuthConfig() (oauth.Config, bool) {

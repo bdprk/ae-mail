@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -47,6 +48,9 @@ type setupState struct {
 	oauthClientID     string
 	oauthClientSecret string
 
+	// qq is the in-flight QQ Mail QR sign-in, if the user started one.
+	qq *qqLoginState
+
 	confirmRemove string
 	trustedErr    string
 
@@ -72,11 +76,6 @@ func (a *app) setupView(c *ui.Context) {
 		s = newSetupState()
 		a.setup = s
 	}
-	if s.mode == setupAdd && s.step == 0 {
-		// The sign-in page is always white, whatever theme the app uses
-		// afterwards; it is the first thing a new user sees.
-		c.SetTheme(ui.LightTheme())
-	}
 	if s.mode == setupSettings && c.Shortcut(0, ui.KeyEscape) {
 		a.setup = nil
 		return
@@ -86,12 +85,9 @@ func (a *app) setupView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	bg := ui.Hex("#f7f9fc")
+	bg := uiSidebarSurface(t)
 	if s.mode == setupAdd && s.step == 0 {
-		bg = ui.Hex("#ffffff")
-	}
-	if t.Dark {
-		bg = ui.Hex("#161719")
+		bg = t.Background
 	}
 	ui.Column(c).Fill().Background(bg).Children(func() {
 		if a.win != nil {
@@ -100,7 +96,7 @@ func (a *app) setupView(c *ui.Context) {
 			a.windowControlStrip(c, a.chrome)
 		}
 		if s.mode == setupAdd && s.step == 0 {
-			ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(24, 20).Gap(20).DragWindow().Children(func() {
+			ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Padding(32, 24).Gap(24).DragWindow().Children(func() {
 				a.setupBrand(c)
 				a.setupTitle(c)
 				a.setupAddressStep(c)
@@ -114,7 +110,7 @@ func (a *app) setupView(c *ui.Context) {
 			return
 		}
 		ui.Scroll(c).Fill().Children(func() {
-			stepCol := ui.Column(c).Width(940).Margin(0, ui.Auto).AlignItems(ui.Center).Padding(28, 20, 48, 20).Gap(18)
+			stepCol := ui.Column(c).Width(940).Margin(0, ui.Auto).AlignItems(ui.Center).Padding(32, 24, 48, 24).Gap(24)
 			stepCol.Children(func() {
 				if s.mode == setupSettings {
 					a.settingsView(c)
@@ -132,19 +128,21 @@ func (a *app) setupView(c *ui.Context) {
 }
 
 func (a *app) setupBrand(c *ui.Context) {
-	brand := ui.Column(c).AlignItems(ui.Center).Gap(8)
+	brand := ui.Column(c).AlignItems(ui.Center).Gap(12)
 	brand.Children(func() {
-		ui.Image(c, logoBitmap).Size(58, 58).Radius(15)
-		ui.Text(c, "AE Mail").FontSize(24).Bold()
+		ui.Image(c, logoBitmap).Size(56, 56).Radius(16)
+		ui.Text(c, "AE Mail").FontSize(14).FontWeight(600).TextColor(c.Theme().TextMuted)
 	})
 	enterPose(c, brand, "setup-brand", 8)
 }
 
 func (a *app) setupTopBar(c *ui.Context) {
-	ui.Row(c).Height(40).Padding(0, 16).DragWindow().AlignItems(ui.Center).Gap(10).Children(func() {
-		if ui.Button(c, "").Label("返回").Tooltip("返回").Children(func() {
-			ui.Icon(c, icon("arrow-left")).FontSize(17)
-		}).Clicked() {
+	ui.Row(c).Height(48).Padding(8, 16).DragWindow().AlignItems(ui.Center).Gap(8).Children(func() {
+		if ui.ButtonBase(c).Label("返回").Tooltip("返回").Width(32).Height(32).Center().Radius(8).
+			Children(func() {
+				ui.Icon(c, icon("arrow-left")).FontSize(18).TextColor(c.Theme().Text)
+			}).Clicked() {
+			a.cancelQQLogin()
 			if a.setup.mode == setupSettings || a.setup.mode == setupReauth || a.setup.step > 0 {
 				if a.setup.mode == setupSettings || a.setup.mode == setupReauth {
 					a.setup = nil
@@ -158,14 +156,14 @@ func (a *app) setupTopBar(c *ui.Context) {
 }
 
 func (a *app) setupTitle(c *ui.Context) {
-	ui.Text(c, "登录你的邮箱").FontSize(28).Bold()
+	ui.Text(c, "登录你的邮箱").FontSize(28).FontWeight(600).LetterSpacing(-0.28)
 }
 
 func (a *app) setupAddressStep(c *ui.Context) {
 	t := c.Theme()
 	s := a.setup
 	provider, hasProvider := mail.ProviderForEmail(s.email)
-	passwordPlaceholder := "密码 / 客户端授权码"
+	passwordPlaceholder := "输入密码或授权码"
 	if hasProvider {
 		switch provider.ID {
 		case "qq", "163", "126", "yeah", "188", "163vip", "126vip", "139", "189":
@@ -182,12 +180,22 @@ func (a *app) setupAddressStep(c *ui.Context) {
 	// password: zero extra setup beyond 2-Step Verification, which
 	// Google requires anyway.
 	isGmail := hasProvider && provider.ID == "gmail"
+	// QQ Mail normally needs a 16-character authorization code that only the
+	// web console hands out. The QR card below takes the scan, switches the
+	// service on and fills the code in automatically.
+	isQQFamily := hasProvider && provider.ID == "qq"
 	oauthProvider := oauthProviderForEmail(strings.TrimSpace(s.email))
 	gmailAppPassword := isGmail && !s.appPassword && !a.oauthConfigured("gmail")
-	ui.Column(c).Width(430).MaxWidth(430).AlignSelf(ui.Center).Gap(12).Children(func() {
-		ui.TextInput(c, &s.email).Placeholder("邮箱账号").FontSize(13)
+	ui.Column(c).Width(400).MaxWidth(400).AlignSelf(ui.Center).Gap(16).Children(func() {
+		ui.Column(c).Gap(8).Children(func() {
+			uiFieldLabel(c, "邮箱账号")
+			uiField(c, &s.email).Placeholder("you@example.com")
+		})
 		if !isOutlook && (!isGmail || s.appPassword || gmailAppPassword) {
-			ui.TextInput(c, &s.password).Placeholder(passwordPlaceholder).FontSize(13).Password()
+			ui.Column(c).Gap(8).Children(func() {
+				uiFieldLabel(c, "密码 / 客户端授权码")
+				uiField(c, &s.password).Placeholder(passwordPlaceholder).Password()
+			})
 		}
 
 		if s.hint != nil {
@@ -195,34 +203,38 @@ func (a *app) setupAddressStep(c *ui.Context) {
 		} else if s.err != "" {
 			ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).Wrap()
 		}
+		if isQQFamily {
+			a.qqLoginCard(c)
+		}
 		if hasProvider && provider.Note != "" {
-			ui.Text(c, provider.Note).FontSize(11).TextColor(t.TextMuted).Wrap()
+			ui.Text(c, provider.Note).FontSize(12).TextColor(t.TextMuted).Wrap()
 		}
 		if oauthProvider != "" {
 			switch {
 			case s.oauthSetup:
 				a.setupOAuthCard(c, oauthProvider)
 			case oauthProvider == "gmail" && !s.appPassword && !gmailAppPassword:
-				if ui.Button(c, "改用应用专用密码").FontSize(11).Clicked() {
-					s.appPassword = true
-				}
+				uiQuietButton(c, "改用应用专用密码", func() { s.appPassword = true })
 			case oauthProvider == "gmail" && (s.appPassword || gmailAppPassword):
-				if ui.Button(c, "改用 Google 账号授权").FontSize(11).Clicked() {
+				uiQuietButton(c, "改用 Google 账号授权", func() {
 					s.appPassword = false
-					s.oauthSetup = true
-				}
+					if a.oauthConfigured("gmail") {
+						a.startOAuth("gmail")
+					} else {
+						s.oauthSetup = true
+					}
+				})
 				if gmailAppPassword {
 					a.appPasswordShortcutCard(c)
 				}
 			}
 		}
-		ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if len(a.accounts) > 0 {
-				if ui.Button(c, "取消").Clicked() {
-					a.setup = nil
-					// The rest of this pass has no setup state to read.
-					return
-				}
+				uiQuietButton(c, "取消", func() { a.setup = nil })
+			}
+			if a.setup == nil {
+				return
 			}
 			label := "登录"
 			switch {
@@ -231,9 +243,9 @@ func (a *app) setupAddressStep(c *ui.Context) {
 			case isGmail && !s.appPassword && !gmailAppPassword:
 				label = "使用 Google 账号登录"
 			}
-			btn := ui.PrimaryButton(c, label)
+			btn := ui.PrimaryButton(c, label).FontSize(14).Height(42).Radius(8).Grow(1)
 			if a.setup.discovering || a.setup.testing {
-				btn = ui.PrimaryButton(c, "正在登录…").Disabled(true)
+				btn = ui.PrimaryButton(c, "正在登录…").FontSize(14).Height(42).Radius(8).Grow(1).Disabled(true)
 			}
 			if btn.Clicked() {
 				switch {
@@ -248,7 +260,11 @@ func (a *app) setupAddressStep(c *ui.Context) {
 			}
 		})
 	})
-	ui.Text(c, "Outlook 直接使用 Microsoft 账号登录（已内置客户端，无需注册）；Gmail 未配置 OAuth 时推荐应用专用密码。QQ / 163 请先在网页版开启 IMAP/SMTP，再填写客户端授权码。").FontSize(11.5).TextColor(t.TextMuted)
+	footer := "Outlook 直接使用 Microsoft 账号登录（已内置客户端，无需注册）；Gmail 在配置了 OAuth 客户端后直接用 Google 账号登录，否则走应用专用密码。"
+	if isQQFamily {
+		footer = "QQ 邮箱可以点上面的「扫码登录」：扫码后自动开启 IMAP/SMTP 并生成授权码，不用自己去网页里找。也可以手动填写 16 位授权码。"
+	}
+	ui.Text(c, footer).FontSize(12).TextColor(t.TextMuted).Wrap().MaxWidth(400).TextAlign(ui.Center)
 }
 
 // authHintCard renders the provider's explanation and steps for a failed
@@ -256,19 +272,19 @@ func (a *app) setupAddressStep(c *ui.Context) {
 // main window's error banner, so a failure always reads the same way.
 func (a *app) authHintCard(c *ui.Context, hint *mail.AuthHint) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(214, 69, 69, 0.08)).Border(1, ui.RGBA(214, 69, 69, 0.25)).Padding(12, 12).Children(func() {
-		ui.Column(c).Gap(6).Children(func() {
+	ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(180, 35, 24, 0.07)).Padding(16).Children(func() {
+		ui.Column(c).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
-				ui.Text(c, hint.Summary).FontSize(12).Bold().TextColor(t.Danger).Grow(1).Wrap()
+				ui.Icon(c, icon("circle-alert")).FontSize(14).TextColor(t.Danger)
+				ui.Text(c, hint.Summary).FontSize(14).FontWeight(600).TextColor(t.Danger).Grow(1).Wrap()
 			})
 			for i, step := range hint.Steps {
-				ui.Text(c, fmt.Sprintf("%d. %s", i+1, step)).FontSize(11.5).TextColor(t.TextMuted).Wrap()
+				ui.Text(c, fmt.Sprintf("%d. %s", i+1, step)).FontSize(12).TextColor(t.TextMuted).Wrap()
 			}
 			if hint.Link != "" {
-				if ui.Button(c, hint.LinkLabel).FontSize(11.5).Clicked() {
+				uiQuietButton(c, hint.LinkLabel, func() {
 					_ = mygo.Shell.OpenExternal(hint.Link)
-				}
+				})
 			}
 		})
 	})
@@ -279,13 +295,13 @@ func (a *app) authHintCard(c *ui.Context, hint *mail.AuthHint) {
 // client needed.
 func (a *app) appPasswordShortcutCard(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(47, 111, 237, 0.06)).Border(1, ui.RGBA(47, 111, 237, 0.2)).Padding(12).Children(func() {
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, "Gmail 捷径：应用专用密码").FontSize(12).Bold()
-			ui.Text(c, "开启两步验证后生成 16 位应用专用密码，粘贴到密码框即可登录，无需注册 OAuth 客户端。").FontSize(11).TextColor(t.TextMuted).Wrap()
-			if ui.Button(c, "生成应用专用密码").FontSize(11.5).Clicked() {
+	ui.Box(c).FillWidth().Radius(12).Background(uiAccentSoft(t)).Padding(16).Children(func() {
+		ui.Column(c).Gap(8).Children(func() {
+			ui.Text(c, "Gmail 捷径：应用专用密码").FontSize(14).FontWeight(600)
+			ui.Text(c, "开启两步验证后生成 16 位应用专用密码，粘贴到密码框即可登录，无需注册 OAuth 客户端。").FontSize(12).TextColor(t.TextMuted).Wrap()
+			uiQuietButton(c, "生成应用专用密码", func() {
 				_ = mygo.Shell.OpenExternal("https://myaccount.google.com/apppasswords")
-			}
+			})
 		})
 	})
 }
@@ -301,36 +317,49 @@ func (a *app) setupOAuthCard(c *ui.Context, provider string) {
 	linkLabel := "打开 Microsoft Entra"
 	if google {
 		title = "配置 Google OAuth 客户端"
-		body = "Gmail 授权需要一个 Google「桌面应用」OAuth 客户端，并在 Google Cloud Console 启用 Gmail API、把邮箱加入测试用户。"
+		body = "Gmail 授权需要一个 Google「桌面应用」OAuth 客户端：在 Google Cloud Console 启用 Gmail API，把邮箱加进测试用户。也可以把下载的 client_secret.json 直接放进数据目录，重启后自动使用。"
 		placeholder = "xxxx.apps.googleusercontent.com"
 		link = "https://console.cloud.google.com/apis/credentials"
 		linkLabel = "打开 Google Cloud Console"
 	}
-	ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(47, 111, 237, 0.08)).Border(1, ui.RGBA(47, 111, 237, 0.25)).Padding(12).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
-			ui.Text(c, title).FontSize(12.5).Bold()
-			ui.Text(c, body).FontSize(11).TextColor(t.TextMuted).Wrap()
-			ui.TextInput(c, &s.oauthClientID).Placeholder(placeholder).FontSize(12)
+	ui.Box(c).FillWidth().Radius(12).Background(uiAccentSoft(t)).Padding(16).Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
+			ui.Text(c, title).FontSize(14).FontWeight(600)
+			ui.Text(c, body).FontSize(12).TextColor(t.TextMuted).Wrap()
+			ui.Column(c).Gap(8).Children(func() {
+				uiFieldLabel(c, "客户端 ID")
+				uiField(c, &s.oauthClientID).Placeholder(placeholder)
+			})
 			if google {
-				ui.TextInput(c, &s.oauthClientSecret).Placeholder("客户端密钥 GOCSPX-…").FontSize(12).Password()
+				ui.Column(c).Gap(8).Children(func() {
+					uiFieldLabel(c, "客户端密钥")
+					uiField(c, &s.oauthClientSecret).Placeholder("客户端密钥 GOCSPX-…").Password()
+				})
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.PrimaryButton(c, "保存并登录").FontSize(11.5).Clicked() {
+				if ui.PrimaryButton(c, "保存并登录").FontSize(14).Height(36).Radius(8).Clicked() {
 					a.saveSetupOAuth(provider)
 				}
-				if ui.Button(c, linkLabel).FontSize(11).Clicked() {
+				uiQuietButton(c, linkLabel, func() {
 					_ = mygo.Shell.OpenExternal(link)
+				})
+				if google {
+					uiQuietButton(c, "打开数据目录", func() {
+						if path := a.statePath(); path != "" {
+							_ = mygo.Shell.OpenExternal(filepath.Dir(path))
+						}
+					})
 				}
 				ui.Spacer(c)
-				if ui.Button(c, "取消").FontSize(11).Clicked() {
+				uiQuietButton(c, "取消", func() {
 					s.oauthSetup = false
 					s.err = ""
 					if a.win != nil {
 						a.win.Invalidate()
 					}
-				}
+				})
 			})
-			ui.Text(c, "客户端 ID 只保存在这台电脑的 accounts.json 中，不会上传。").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, "客户端 ID 只保存在这台电脑的 accounts.json 中，不会上传。").FontSize(12).TextColor(t.TextMuted)
 		})
 	})
 }
@@ -418,7 +447,16 @@ func (a *app) startOAuth(provider string) {
 		if err != nil {
 			a.win.Update(func() {
 				s.discovering = false
-				s.err = "OAuth 登录失败：" + oauthErrorText(err)
+				s.err = oauthFailureText(provider, err)
+				if provider == "gmail" && oauthClientError(err) {
+					// A rejected client cannot be fixed by retrying, so show
+					// the inline client card again with the saved values for
+					// correction.
+					s.oauthSetup = true
+					s.oauthProvider = provider
+					s.oauthClientID = a.oauthGoogleID
+					s.oauthClientSecret = a.oauthGoogleSecret
+				}
 			})
 			return
 		}
@@ -482,6 +520,47 @@ func (a *app) startOAuth(provider string) {
 			s.username = d.Account.Username
 		})
 	}()
+}
+
+// oauthClientError reports whether the failure is about the client
+// registration rather than the user's account, so the UI can reopen the
+// client-ID card.
+func oauthClientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	raw := strings.ToLower(err.Error())
+	return strings.Contains(raw, "invalid_client") ||
+		strings.Contains(raw, "unauthorized_client") ||
+		strings.Contains(raw, "deleted_client") ||
+		strings.Contains(raw, "redirect_uri_mismatch")
+}
+
+// oauthFailureText turns the provider's error code into an actionable Chinese
+// sentence and keeps the raw code at the end. Gmail failures are usually a
+// client-credential problem, not a wrong password, so the text says which one.
+func oauthFailureText(provider string, err error) string {
+	raw := strings.ToLower(err.Error())
+	text := oauthErrorText(err)
+	prefix := "OAuth 登录失败："
+	switch {
+	case strings.Contains(raw, "invalid_client"), strings.Contains(raw, "unauthorized_client"), strings.Contains(raw, "deleted_client"):
+		if provider == "gmail" {
+			return prefix + "Google 不认这个客户端（客户端 ID/密钥被删除或类型不是「桌面应用」）。请在设置里换成自己的客户端，或把 client_secret.json 放到数据目录。原始信息：" + text
+		}
+		return prefix + "Microsoft 不认这个客户端 ID。原始信息：" + text
+	case strings.Contains(raw, "redirect_uri_mismatch"):
+		return prefix + "重定向地址不匹配。客户端类型要选「桌面应用」，它允许 http://127.0.0.1 的任意端口回环地址。原始信息：" + text
+	case strings.Contains(raw, "access_denied"):
+		return prefix + "授权被拒绝。如果页面提示「未验证应用」，点「高级」→「继续」，并把邮箱加入 OAuth 客户端的测试用户。原始信息：" + text
+	case strings.Contains(raw, "invalid_grant"):
+		return prefix + "授权码已被使用或过期，请重新点一次登录。原始信息：" + text
+	case strings.Contains(raw, "invalid_scope"), strings.Contains(raw, "restricted"):
+		return prefix + "这个客户端没有 Gmail 的权限范围。启用 Gmail API，并在同意屏幕里加上 https://mail.google.com/ 权限。原始信息：" + text
+	case strings.Contains(raw, "timeout"), strings.Contains(raw, "timed out"):
+		return prefix + "等待浏览器回调超时，请重新登录，并在浏览器里完成到最后一步。"
+	}
+	return prefix + text
 }
 
 // oauthErrorText keeps the provider's own code visible without a wall of JSON.
@@ -568,150 +647,113 @@ func (a *app) setupResultStep(c *ui.Context) {
 		}
 	}
 
-	if s.found != nil {
-		ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(47, 158, 91, 0.10)).Border(1, ui.RGBA(47, 158, 91, 0.35)).Padding(12, 14).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon("check")).FontSize(16).TextColor(t.Success)
-				ui.Column(c).Gap(1).Children(func() {
-					ui.Text(c, "已自动找到账户设置").FontSize(13).Bold()
-					ui.Text(c, fmt.Sprintf("来源：%s", s.found.Source)).FontSize(11).TextColor(t.TextMuted)
-				})
-				ui.Spacer(c)
-				label := "展开"
-				if s.showDetail {
-					label = "收起"
-				}
-				if ui.Button(c, label).FontSize(12).Clicked() {
-					s.showDetail = !s.showDetail
-				}
-			})
-			if s.showDetail && s.found.Note != "" {
-				ui.Text(c, s.found.Note).FontSize(11.5).TextColor(t.TextMuted).Padding(8, 0, 0, 0).Wrap()
-			}
-		})
-	}
 	if s.hint != nil {
 		a.authHintCard(c, s.hint)
 	} else if s.err != "" {
-		ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(214, 69, 69, 0.08)).Border(1, ui.RGBA(214, 69, 69, 0.25)).Padding(12, 14).Children(func() {
+		ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(180, 35, 24, 0.07)).Padding(16).Children(func() {
 			ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).Wrap()
 		})
 	}
 
-	ui.Row(c).FillWidth().Gap(18).AlignItems(ui.Start).Children(func() {
-		// Left: protocol choice, as Thunderbird's IMAP/POP3 cards.
-		ui.Column(c).Width(290).Gap(10).Children(func() {
-			ui.Box(c).FillWidth().Radius(12).Background(ui.RGBA(47, 111, 237, 0.10)).Border(2, t.Accent).Padding(14).Children(func() {
-				ui.Column(c).Gap(5).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icon("inbox")).FontSize(18).TextColor(t.Accent)
-						ui.Text(c, "IMAP").FontSize(15).Bold()
-						ui.Spacer(c)
-						ui.Badge(c, "推荐")
+	panel := uiPanel(c, 24)
+	panel.Children(func() {
+		ui.Column(c).Gap(20).Children(func() {
+			if s.found != nil {
+				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icon("check")).FontSize(16).TextColor(t.Success)
+					ui.Column(c).Gap(4).Grow(1).Children(func() {
+						ui.Text(c, "已自动找到账户设置").FontSize(14).FontWeight(600)
+						ui.Text(c, fmt.Sprintf("来源：%s", s.found.Source)).FontSize(12).TextColor(t.TextMuted)
 					})
-					ui.Text(c, "保持文件夹和邮件在服务器上同步").FontSize(11.5).TextColor(t.TextMuted).Wrap()
-				})
-			})
-			ui.Box(c).FillWidth().Radius(12).Background(t.Surface).Border(1, t.Border).Padding(14).Opacity(0.55).Children(func() {
-				ui.Column(c).Gap(5).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icon("archive")).FontSize(18).TextColor(t.TextMuted)
-						ui.Text(c, "POP3").FontSize(15).Bold().TextColor(t.TextMuted)
-					})
-					ui.Text(c, "将邮件保存到本机（第一版暂不支持）").FontSize(11.5).TextColor(t.TextMuted).Wrap()
-				})
-			})
-		})
-
-		// Right: server summary.
-		ui.Box(c).Grow(1).Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-			ui.Column(c).Gap(14).Children(func() {
-				ui.Row(c).Gap(10).Children(func() {
-					a.serverCard(c, "收件", "IMAP", "inbox", acc.IMAP)
-					a.serverCard(c, "发件", "SMTP", "send", acc.SMTP)
-				})
-				ui.Divider(c)
-				ui.Column(c).Gap(8).Children(func() {
-					ui.Text(c, "所有服务器").FontSize(12).Bold().TextColor(t.TextMuted)
-					a.detailRow(c, "用户", "user", acc.Username)
-					sec := "SSL/TLS"
-					if acc.IMAP.TLS == "starttls" {
-						sec = "STARTTLS"
+					label := "展开"
+					if s.showDetail {
+						label = "收起"
 					}
-					a.detailRow(c, "安全性", "shield-check", sec)
-					authLabel := "密码 / 授权码"
-					if acc.Auth == "oauth2" {
-						authLabel = "OAuth 2.0"
-					}
-					a.detailRow(c, "身份验证", "key-round", authLabel)
+					uiQuietButton(c, label, func() { s.showDetail = !s.showDetail })
 				})
-				if s.manual {
-					ui.Divider(c)
-					ui.Column(c).Gap(8).Children(func() {
-						ui.Text(c, "手动配置").FontSize(12).Bold().TextColor(t.TextMuted)
-						a.inlineField(c, "IMAP 服务器", &s.imapHost, "imap.example.com")
-						a.inlineField(c, "IMAP 端口", &s.imapPort, "993")
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "IMAP 加密").FontSize(11).TextColor(t.TextMuted).Width(88)
-							ui.Segmented(c, &s.imapTLS, "SSL/TLS", "STARTTLS")
-						})
-						a.inlineField(c, "SMTP 服务器", &s.smtpHost, "smtp.example.com")
-						a.inlineField(c, "SMTP 端口", &s.smtpPort, "465")
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "SMTP 加密").FontSize(11).TextColor(t.TextMuted).Width(88)
-							ui.Segmented(c, &s.smtpTLS, "SSL/TLS", "STARTTLS")
-						})
-					})
+				if s.showDetail && s.found.Note != "" {
+					ui.Text(c, s.found.Note).FontSize(12).TextColor(t.TextMuted).Wrap()
 				}
-				ui.Row(c).Justify(ui.End).Children(func() {
-					label := "编辑配置"
-					if s.manual {
-						label = "收起配置"
-					}
-					if ui.Button(c, label).FontSize(12).Clicked() {
-						s.manual = !s.manual
-					}
-				})
-			})
-		})
-	})
+				ui.Divider(c)
+			}
 
-	ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Children(func() {
-		if ui.Button(c, "后退").Clicked() {
-			s.step = 0
-		}
-		btn := ui.PrimaryButton(c, "继续")
-		if s.testing {
-			btn = ui.PrimaryButton(c, "正在测试连接…").Disabled(true)
-		}
-		if btn.Clicked() {
-			a.finishSetup(acc)
-		}
-	})
-}
+			ui.Row(c).Gap(32).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Grow(1).Gap(4).Children(func() {
+					ui.Text(c, "收件 · IMAP").FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+					ui.Text(c, fmt.Sprintf("%s:%d", acc.IMAP.Host, acc.IMAP.Port)).FontSize(14).SingleLine()
+				})
+				ui.Column(c).Grow(1).Gap(4).Children(func() {
+					ui.Text(c, "发件 · SMTP").FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+					ui.Text(c, fmt.Sprintf("%s:%d", acc.SMTP.Host, acc.SMTP.Port)).FontSize(14).SingleLine()
+				})
+			})
 
-func (a *app) serverCard(c *ui.Context, title, kind, iconName string, srv Server) {
-	t := c.Theme()
-	ui.Box(c).Grow(1).Radius(10).Background(t.SurfaceHover).Padding(12).Children(func() {
-		ui.Column(c).Gap(7).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(28, 28).Radius(8).Background(t.Accent).Center().Children(func() {
-					ui.Icon(c, icon(iconName)).FontSize(14).TextColor(t.AccentText)
-				})
-				ui.Column(c).Gap(1).Children(func() {
-					ui.Text(c, title).FontSize(12).Bold()
-					ui.Text(c, kind).FontSize(10.5).TextColor(t.TextMuted)
-				})
+			ui.Divider(c)
+			ui.Column(c).Gap(12).Children(func() {
+				ui.Text(c, "账户").FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+				a.detailRow(c, "用户", "user", acc.Username)
+				sec := "SSL/TLS"
+				if acc.IMAP.TLS == "starttls" {
+					sec = "STARTTLS"
+				}
+				a.detailRow(c, "安全性", "shield-check", sec)
+				authLabel := "密码 / 授权码"
+				if acc.Auth == "oauth2" {
+					authLabel = "OAuth 2.0"
+				}
+				a.detailRow(c, "身份验证", "key-round", authLabel)
 			})
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Icon(c, icon("server")).FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, "服务器").FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, srv.Host).FontSize(11.5).SingleLine().Grow(1)
-			})
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Icon(c, icon("globe")).FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, "端口").FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, fmt.Sprint(srv.Port)).FontSize(11.5)
+
+			if s.manual {
+				ui.Divider(c)
+				ui.Column(c).Gap(12).Children(func() {
+					ui.Text(c, "手动配置").FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+					ui.Row(c).Gap(12).AlignItems(ui.End).Children(func() {
+						ui.Column(c).Gap(8).Grow(1).Children(func() {
+							uiFieldLabel(c, "IMAP 服务器")
+							uiField(c, &s.imapHost).Placeholder("imap.example.com")
+						})
+						ui.Column(c).Gap(8).Width(112).Children(func() {
+							uiFieldLabel(c, "端口")
+							uiField(c, &s.imapPort).Placeholder("993")
+						})
+					})
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "IMAP 加密").FontSize(12).TextColor(t.TextMuted).Width(96)
+						ui.Segmented(c, &s.imapTLS, "SSL/TLS", "STARTTLS")
+					})
+					ui.Row(c).Gap(12).AlignItems(ui.End).Children(func() {
+						ui.Column(c).Gap(8).Grow(1).Children(func() {
+							uiFieldLabel(c, "SMTP 服务器")
+							uiField(c, &s.smtpHost).Placeholder("smtp.example.com")
+						})
+						ui.Column(c).Gap(8).Width(112).Children(func() {
+							uiFieldLabel(c, "端口")
+							uiField(c, &s.smtpPort).Placeholder("465")
+						})
+					})
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "SMTP 加密").FontSize(12).TextColor(t.TextMuted).Width(96)
+						ui.Segmented(c, &s.smtpTLS, "SSL/TLS", "STARTTLS")
+					})
+				})
+			}
+
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				label := "编辑配置"
+				if s.manual {
+					label = "收起配置"
+				}
+				uiQuietButton(c, label, func() { s.manual = !s.manual })
+				ui.Spacer(c)
+				uiQuietButton(c, "后退", func() { s.step = 0 })
+				btn := ui.PrimaryButton(c, "继续").FontSize(14).Height(38).Radius(8)
+				if s.testing {
+					btn = ui.PrimaryButton(c, "正在测试连接…").FontSize(14).Height(38).Radius(8).Disabled(true)
+				}
+				if btn.Clicked() {
+					a.finishSetup(acc)
+				}
 			})
 		})
 	})
@@ -719,18 +761,18 @@ func (a *app) serverCard(c *ui.Context, title, kind, iconName string, srv Server
 
 func (a *app) detailRow(c *ui.Context, label, ic, value string) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icon(ic)).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).Width(64)
-		ui.Text(c, value).FontSize(12)
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icon(ic)).FontSize(14).TextColor(t.TextMuted)
+		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Width(72)
+		ui.Text(c, value).FontSize(14).Grow(1).SingleLine()
 	})
 }
 
 func (a *app) inlineField(c *ui.Context, label string, value *string, placeholder string) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).Width(88)
-		ui.TextInput(c, value).Grow(1).Placeholder(placeholder).FontSize(12)
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Width(112)
+		uiField(c, value).Grow(1).Placeholder(placeholder)
 	})
 }
 
@@ -773,21 +815,28 @@ func (a *app) reauthView(c *ui.Context) {
 		return
 	}
 	oauthProvider := oauthProviderForAccount(*acc)
-	ui.Column(c).Width(560).Gap(14).Children(func() {
-		ui.Text(c, "重新登录").FontSize(26).Bold()
+	ui.Column(c).Width(560).Gap(16).Children(func() {
+		ui.Text(c, "重新登录").FontSize(28).FontWeight(600).LetterSpacing(-0.28)
 		ui.Text(c, fmt.Sprintf("%s · %s", acc.Email, providerLabel(*acc))).FontSize(12).TextColor(t.TextMuted)
-		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
+		panel := uiPanel(c, 24)
+		panel.Children(func() {
+			ui.Column(c).Gap(16).Children(func() {
 				if acc.Auth == "oauth2" || oauthProvider == "outlook" {
 					ui.Text(c, "这个账户使用 OAuth2 授权。请点击下面的账号登录按钮重新授权，账户和本地邮件不会被删除。").FontSize(12).TextColor(t.TextMuted).Wrap()
 				} else {
 					ui.Text(c, "为了继续收发邮件，请重新输入密码或客户端授权码。账户和本地邮件不会被删除。").FontSize(12).TextColor(t.TextMuted).Wrap()
-					ui.TextInput(c, &s.password).Placeholder("密码 / 客户端授权码").FontSize(13).Password()
+					ui.Column(c).Gap(8).Children(func() {
+						uiFieldLabel(c, "密码 / 客户端授权码")
+						uiField(c, &s.password).Placeholder("密码或授权码").Password()
+					})
 				}
 				if s.hint != nil {
 					a.authHintCard(c, s.hint)
 				} else if s.err != "" {
 					ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).Wrap()
+				}
+				if acc.Provider == "qq" || hasSuffixEmail(acc.Email, "@qq.com") {
+					a.qqLoginCard(c)
 				}
 				if s.oauthSetup {
 					a.setupOAuthCard(c, oauthProvider)
@@ -797,25 +846,21 @@ func (a *app) reauthView(c *ui.Context) {
 					if oauthProvider == "outlook" {
 						label = "使用 Microsoft 账号登录"
 					}
-					if ui.Button(c, label).FontSize(12).Clicked() {
-						a.startOAuth(oauthProvider)
-					}
+					uiQuietButton(c, label, func() { a.startOAuth(oauthProvider) })
 					if oauthProvider == "gmail" && !a.oauthConfigured("gmail") {
-						ui.Text(c, "首次使用 Google 账号授权需要填写一次自己的 OAuth 客户端 ID，也可以直接用应用专用密码登录。").FontSize(10.5).TextColor(t.TextMuted).Wrap()
+						ui.Text(c, "首次使用 Google 账号授权需要填写一次自己的 OAuth 客户端 ID，也可以直接用应用专用密码登录。").FontSize(12).TextColor(t.TextMuted).Wrap()
 					}
 				}
-				ui.Row(c).Gap(10).Justify(ui.End).Children(func() {
-					if ui.Button(c, "取消").Clicked() {
-						a.setup = nil
-						return
-					}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Spacer(c)
+					uiQuietButton(c, "取消", func() { a.setup = nil })
 					label := "重新登录"
 					if oauthProvider == "outlook" {
 						label = "使用 Microsoft 账号登录"
 					}
-					btn := ui.PrimaryButton(c, label)
+					btn := ui.PrimaryButton(c, label).FontSize(14).Height(38).Radius(8)
 					if s.testing || s.discovering {
-						btn = ui.PrimaryButton(c, "正在登录…").Disabled(true)
+						btn = ui.PrimaryButton(c, "正在登录…").FontSize(14).Height(38).Radius(8).Disabled(true)
 					}
 					if btn.Clicked() {
 						if oauthProvider == "outlook" {
@@ -833,6 +878,12 @@ func (a *app) reauthView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// hasSuffixEmail is a small helper for the re-login page, where the account
+// may have no provider recorded.
+func hasSuffixEmail(email, suffix string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(email)), suffix)
 }
 
 func providerLabel(acc Account) string {
@@ -1064,67 +1115,74 @@ func (a *app) settingsView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).Width(760).AlignSelf(ui.Center).Gap(16).Children(func() {
-		ui.Text(c, "设置").FontSize(28).Bold()
-		ui.Text(c, "账户、外观和本地数据").FontSize(13).TextColor(t.TextMuted)
-		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
-				ui.Text(c, "账户").FontSize(14).Bold()
+	ui.Column(c).Width(760).AlignSelf(ui.Center).Gap(24).Children(func() {
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Text(c, "设置").FontSize(28).FontWeight(600).LetterSpacing(-0.28)
+			ui.Text(c, "账户、外观和本地数据").FontSize(12).TextColor(t.TextMuted)
+		})
+
+		accounts := uiPanel(c, 24)
+		accounts.Children(func() {
+			ui.Column(c).Gap(16).Children(func() {
+				ui.Text(c, "账户").FontSize(14).FontWeight(600)
 				for _, acc := range a.accounts {
 					acc := acc
-					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Avatar(c, acc.Name, nil).Size(30, 30)
-						ui.Column(c).Gap(1).Grow(1).Children(func() {
-							ui.Text(c, acc.Name).FontSize(12.5).Bold()
-							ui.Text(c, acc.Email).FontSize(11).TextColor(t.TextMuted)
+					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+						uiAvatar(c, acc.Name, 32, false)
+						ui.Column(c).Gap(4).Grow(1).Children(func() {
+							ui.Text(c, acc.Name).FontSize(14).FontWeight(500)
+							ui.Text(c, acc.Email).FontSize(12).TextColor(t.TextMuted)
 						})
-						ui.Text(c, acc.Provider).FontSize(11).TextColor(t.TextMuted)
+						ui.Text(c, providerLabel(acc)).FontSize(12).TextColor(t.TextMuted)
 						if acc.ID != "demo" {
-							if ui.Button(c, "重新登录").FontSize(11.5).Clicked() {
-								a.beginReauth(acc.ID)
-							}
+							uiQuietButton(c, "重新登录", func() { a.beginReauth(acc.ID) })
 							if s.confirmRemove == acc.ID {
-								if ui.Button(c, "确认移除").FontSize(11.5).TextColor(t.Danger).Clicked() {
+								uiQuietButton(c, "确认移除", func() {
 									a.setup.confirmRemove = ""
 									a.removeAccount(acc.ID)
-								}
-								if ui.Button(c, "取消").FontSize(11.5).Clicked() {
-									a.setup.confirmRemove = ""
-								}
-							} else if ui.Button(c, "移除").FontSize(11.5).Clicked() {
-								a.setup.confirmRemove = acc.ID
+								})
+								uiQuietButton(c, "取消", func() { a.setup.confirmRemove = "" })
+							} else {
+								uiQuietButton(c, "移除", func() { a.setup.confirmRemove = acc.ID })
 							}
 						}
 					})
 				}
-				if ui.Button(c, "添加账户").Clicked() {
-					a.setup = newSetupState()
-				}
+				ui.Row(c).Children(func() {
+					uiQuietButton(c, "添加账户", func() { a.setup = newSetupState() })
+				})
 			})
 		})
+
 		a.settingsOAuthCard(c)
 		a.settingsSignaturesCard(c)
-		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-			ui.Column(c).Gap(10).Children(func() {
-				ui.Text(c, "外观").FontSize(14).Bold()
-				ui.Text(c, "选择浅色、深色，或跟随 Windows。").FontSize(11.5).TextColor(t.TextMuted)
+
+		appearance := uiPanel(c, 24)
+		appearance.Children(func() {
+			ui.Column(c).Gap(16).Children(func() {
+				ui.Text(c, "外观").FontSize(14).FontWeight(600)
 				if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
 					a.applyTheme()
 					a.saveState()
 					a.refresh()
 				}
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "会话视图").FontSize(12)
-					ui.Text(c, "把同一主题的往来邮件合并成一行").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+				ui.Divider(c)
+				ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(4).Grow(1).Children(func() {
+						ui.Text(c, "会话视图").FontSize(14).FontWeight(500)
+						ui.Text(c, "把同一主题的往来邮件合并成一行").FontSize(12).TextColor(t.TextMuted)
+					})
 					if ui.Switch(c, &a.threadView).Changed() {
 						a.selected = 0
 						a.selectedIDs.Clear()
 						a.refresh()
 					}
 				})
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "自动显示图片").FontSize(12)
-					ui.Text(c, "加载邮件中的远程图片；关闭后只在你点击时加载").FontSize(11.5).TextColor(t.TextMuted).Grow(1)
+				ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Gap(4).Grow(1).Children(func() {
+						ui.Text(c, "自动显示图片").FontSize(14).FontWeight(500)
+						ui.Text(c, "加载邮件中的远程图片；关闭后只在你点击时加载").FontSize(12).TextColor(t.TextMuted)
+					})
 					if ui.Switch(c, &a.autoLoadImages).Changed() {
 						a.saveState()
 						a.refresh()
@@ -1132,26 +1190,25 @@ func (a *app) settingsView(c *ui.Context) {
 				})
 			})
 		})
+
 		a.settingsTrustedSendersCard(c)
 		a.settingsShortcutsCard(c)
-		ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-			ui.Column(c).Gap(8).Children(func() {
-				ui.Text(c, "关于").FontSize(14).Bold()
-				ui.Text(c, fmt.Sprintf("AE Mail %s · 本地优先 · 无遥测 · 邮件只与你的邮件服务器通信", mygo.App.Version())).FontSize(11.5).TextColor(t.TextMuted)
-				ui.Text(c, "隐私：不收集、不上传任何邮件或使用数据；账户密码保存在 Windows 凭据管理器；邮件缓存只保存在本机。").FontSize(11.5).TextColor(t.TextMuted).Wrap()
+
+		about := uiPanel(c, 24)
+		about.Children(func() {
+			ui.Column(c).Gap(12).Children(func() {
+				ui.Text(c, "关于").FontSize(14).FontWeight(600)
+				ui.Text(c, fmt.Sprintf("AE Mail %s · 本地优先 · 无遥测 · 邮件只与你的邮件服务器通信", mygo.App.Version())).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, "隐私：不收集、不上传任何邮件或使用数据；账户密码保存在 Windows 凭据管理器；邮件缓存只保存在本机。").FontSize(12).TextColor(t.TextMuted).Wrap()
 				if dir := a.cacheDir; dir != "" && a.cacheErr == "" {
-					ui.Text(c, "本地缓存："+dir).FontSize(11).TextColor(t.TextMuted).Wrap()
+					ui.Text(c, "本地缓存："+dir).FontSize(12).TextColor(t.TextMuted).Wrap()
 				}
-				ui.Row(c).Gap(10).Children(func() {
-					if ui.Button(c, "检查更新").FontSize(12).Clicked() {
-						a.checkUpdates()
-					}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					uiQuietButton(c, "检查更新", func() { a.checkUpdates() })
 					if a.pendingUpdate != nil && !a.installingUpdate {
-						if ui.Button(c, "下载并安装").FontSize(12).Clicked() {
-							a.installUpdate()
-						}
+						uiQuietButton(c, "下载并安装", func() { a.installUpdate() })
 					}
-					ui.Text(c, a.updateStatus).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.updateStatus).FontSize(12).TextColor(t.TextMuted)
 				})
 			})
 		})
@@ -1160,23 +1217,26 @@ func (a *app) settingsView(c *ui.Context) {
 
 func (a *app) settingsOAuthCard(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
-			ui.Text(c, "OAuth 登录（可选）").FontSize(14).Bold()
-			ui.Text(c, "Gmail 可以使用应用专用密码；Outlook 已停用基本认证，必须使用 Microsoft 账号授权。客户端 ID 只保存在这台电脑的配置文件中。").FontSize(11.5).TextColor(t.TextMuted).Wrap()
+	p := uiPanel(c, 24)
+	p.Children(func() {
+		ui.Column(c).Gap(16).Children(func() {
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Text(c, "OAuth 登录（可选）").FontSize(14).FontWeight(600)
+				ui.Text(c, "Gmail 可以使用应用专用密码；Outlook 已停用基本认证，必须使用 Microsoft 账号授权。客户端 ID 只保存在这台电脑的配置文件中。").FontSize(12).TextColor(t.TextMuted).Wrap()
+			})
 			a.inlineField(c, "Google 客户端 ID", &a.oauthGoogleID, "xxxx.apps.googleusercontent.com")
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Google 客户端密钥").FontSize(11).TextColor(t.TextMuted).Width(88)
-				ui.TextInput(c, &a.oauthGoogleSecret).Grow(1).Placeholder("GOCSPX-…").FontSize(12).Password()
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "Google 客户端密钥").FontSize(12).TextColor(t.TextMuted).Width(112)
+				uiField(c, &a.oauthGoogleSecret).Grow(1).Placeholder("GOCSPX-…").Password()
 			})
 			a.inlineField(c, "Microsoft 客户端 ID", &a.oauthMicrosoftID, "00000000-0000-0000-0000-000000000000")
-			ui.Text(c, "Google：在 Cloud Console 创建「桌面应用」OAuth 客户端。Microsoft：在 Entra 创建「移动和桌面应用程序」，启用 IMAP.AccessAsUser.All 并允许公共客户端流。").FontSize(10.5).TextColor(t.TextMuted).Wrap()
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, "保存 OAuth 设置").Clicked() {
+			ui.Text(c, "Google：在 Cloud Console 创建「桌面应用」OAuth 客户端。Microsoft：在 Entra 创建「移动和桌面应用程序」，启用 IMAP.AccessAsUser.All 并允许公共客户端流。").FontSize(12).TextColor(t.TextMuted).Wrap()
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				uiQuietButton(c, "保存 OAuth 设置", func() {
 					a.saveState()
 					a.status = "OAuth 设置已保存"
-				}
-				ui.Text(c, "保存后重新打开登录页即可使用账号登录。").FontSize(10.5).TextColor(t.TextMuted)
+				})
+				ui.Text(c, "保存后重新打开登录页即可使用账号登录。").FontSize(12).TextColor(t.TextMuted)
 			})
 		})
 	})
@@ -1184,11 +1244,12 @@ func (a *app) settingsOAuthCard(c *ui.Context) {
 
 func (a *app) settingsSignaturesCard(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, "邮件签名").FontSize(14).Bold()
-				ui.Text(c, "写信、回复和转发时自动附在正文末尾（RFC 3676 格式）。").FontSize(11.5).TextColor(t.TextMuted)
+	p := uiPanel(c, 24)
+	p.Children(func() {
+		ui.Column(c).Gap(16).Children(func() {
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Text(c, "邮件签名").FontSize(14).FontWeight(600)
+				ui.Text(c, "写信、回复和转发时自动附在正文末尾（RFC 3676 格式）。").FontSize(12).TextColor(t.TextMuted)
 			})
 			if len(a.accounts) == 0 {
 				ui.Text(c, "尚未添加账户，添加后可为每个邮箱分别设置签名。").FontSize(12).TextColor(t.TextMuted).Wrap()
@@ -1203,28 +1264,27 @@ func (a *app) settingsSignaturesCard(c *ui.Context) {
 				if accKey == "" {
 					accKey = fmt.Sprintf("idx-%d", i)
 				}
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
+				ui.Column(c).FillWidth().Gap(12).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, acc.Name).FontSize(12.5).Bold()
-						ui.Text(c, acc.Email).FontSize(11.5).TextColor(t.TextMuted)
+						ui.Text(c, acc.Name).FontSize(14).FontWeight(500)
+						ui.Text(c, acc.Email).FontSize(12).TextColor(t.TextMuted)
 					})
-					ui.TextArea(c.Key("sig-input-"+accKey), &a.accounts[i].Signature).
-						FillWidth().MinHeight(72).FontSize(12.5).LineHeight(1.45).
-						Placeholder("例如：此致，\n你的名字")
+					uiTextArea(c, &a.accounts[i].Signature).
+						FillWidth().MinHeight(88).Placeholder("例如：此致，\n你的名字")
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						if acc.ID != "" && a.sigSavedAccount == acc.ID {
 							ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-								ui.Icon(c, icon("check")).FontSize(12).TextColor(t.Success)
-								ui.Text(c, "已保存").FontSize(11.5).TextColor(t.Success)
+								ui.Icon(c, icon("check")).FontSize(14).TextColor(t.Success)
+								ui.Text(c, "已保存").FontSize(12).TextColor(t.Success)
 							})
 						}
 						ui.Spacer(c)
-						if ui.Button(c.Key("sig-clear-"+accKey), "清空").FontSize(12).Disabled(acc.Signature == "").Clicked() {
+						uiQuietButtonDisabled(c.Key("sig-clear-"+accKey), "清空", acc.Signature == "", func() {
 							a.clearAccountSignature(i)
-						}
-						if ui.Button(c.Key("sig-save-"+accKey), "保存签名").FontSize(12).Clicked() {
+						})
+						uiQuietButton(c.Key("sig-save-"+accKey), "保存签名", func() {
 							a.saveAccountSignature(acc.ID)
-						}
+						})
 					})
 				})
 			}
@@ -1236,52 +1296,51 @@ func (a *app) settingsTrustedSendersCard(c *ui.Context) {
 	t := c.Theme()
 	s := a.setup
 	senders := sortedTrustedSenders(a.trustedSenders)
-	ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-		ui.Column(c).Gap(12).Children(func() {
-			ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
-					ui.Text(c, "远程图片信任发件人").FontSize(14).Bold()
-					ui.Text(c, "即使关闭「自动显示图片」，仍自动加载这些发件人邮件中的远程图片。").FontSize(11.5).TextColor(t.TextMuted).Wrap()
+	p := uiPanel(c, 24)
+	p.Children(func() {
+		ui.Column(c).Gap(16).Children(func() {
+			ui.Row(c).Gap(16).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Gap(4).Grow(1).Children(func() {
+					ui.Text(c, "远程图片信任发件人").FontSize(14).FontWeight(600)
+					ui.Text(c, "即使关闭「自动显示图片」，仍自动加载这些发件人邮件中的远程图片。").FontSize(12).TextColor(t.TextMuted).Wrap()
 				})
 				if len(senders) > 1 {
-					if ui.Button(c, "清空全部").FontSize(11.5).TextColor(t.Danger).Clicked() {
+					uiQuietButton(c, "清空全部", func() {
 						a.clearTrustedSenders()
 						if s != nil {
 							s.trustedErr = ""
 						}
-					}
+					})
 				}
 			})
 			if len(senders) == 0 {
 				ui.Text(c, "尚未添加受信任的发件人；在邮件阅读页点击「始终信任此发件人」或下方手动添加").FontSize(12).TextColor(t.TextMuted).Wrap()
 			} else {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
 					for _, sender := range senders {
 						sender := sender
-						ui.Row(c.Key("trusted-row-"+sender)).Gap(10).AlignItems(ui.Center).Padding(8, 12).Radius(8).Background(t.SurfaceHover).Children(func() {
-							ui.Icon(c, icon("shield-check")).FontSize(13).TextColor(t.Success)
-							ui.Text(c, sender).FontSize(12).Grow(1).SingleLine()
-							if ui.Button(c.Key("trusted-remove-"+sender), "移除").FontSize(11.5).Clicked() {
+						ui.Row(c.Key("trusted-row-"+sender)).Gap(12).AlignItems(ui.Center).Padding(8, 12).Radius(8).Background(uiMutedSurface(t)).Children(func() {
+							ui.Icon(c, icon("shield-check")).FontSize(14).TextColor(t.Success)
+							ui.Text(c, sender).FontSize(14).Grow(1).SingleLine()
+							uiQuietButton(c.Key("trusted-remove-"+sender), "移除", func() {
 								a.removeTrustedSender(sender)
 								if s != nil {
 									s.trustedErr = ""
 								}
-							}
+							})
 						})
 					}
 				})
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				input := ui.TextInput(c, &a.newTrustedSender).Grow(1).Placeholder("sender@example.com").FontSize(12.5)
+				input := uiField(c, &a.newTrustedSender).Grow(1).Placeholder("sender@example.com")
 				if input.Submitted() {
 					a.submitTrustedSender()
 				}
-				if ui.Button(c, "添加").FontSize(12).Clicked() {
-					a.submitTrustedSender()
-				}
+				uiQuietButton(c, "添加", a.submitTrustedSender)
 			})
 			if s != nil && s.trustedErr != "" {
-				ui.Text(c, s.trustedErr).FontSize(11.5).TextColor(t.Danger).Wrap()
+				ui.Text(c, s.trustedErr).FontSize(12).TextColor(t.Danger).Wrap()
 			}
 		})
 	})
@@ -1289,10 +1348,13 @@ func (a *app) settingsTrustedSendersCard(c *ui.Context) {
 
 func (a *app) settingsShortcutsCard(c *ui.Context) {
 	t := c.Theme()
-	ui.Box(c).FillWidth().Radius(14).Background(t.Surface).Border(1, t.Border).Padding(18).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
-			ui.Text(c, "快捷键").FontSize(14).Bold()
-			ui.Text(c, "在邮件列表或阅读窗格中使用。").FontSize(11.5).TextColor(t.TextMuted)
+	p := uiPanel(c, 24)
+	p.Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Text(c, "快捷键").FontSize(14).FontWeight(600)
+				ui.Text(c, "在邮件列表或阅读窗格中使用。").FontSize(12).TextColor(t.TextMuted)
+			})
 			for _, row := range [][2]string{
 				{"J / K", "下一封 / 上一封"},
 				{"C", "写邮件"},
@@ -1309,9 +1371,9 @@ func (a *app) settingsShortcutsCard(c *ui.Context) {
 				{"Ctrl + Enter", "写信窗口发送"},
 			} {
 				row := row
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, row[0]).FontSize(11.5).Bold().Width(156).SingleLine()
-					ui.Text(c, row[1]).FontSize(11.5).TextColor(t.TextMuted)
+				ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, row[0]).FontSize(12).FontWeight(500).Width(176).SingleLine()
+					ui.Text(c, row[1]).FontSize(12).TextColor(t.TextMuted)
 				})
 			}
 		})

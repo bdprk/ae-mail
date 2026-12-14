@@ -42,13 +42,12 @@ func (a *app) undoBar(c *ui.Context) {
 	}
 	remaining := time.Until(a.undo.expiresAt).Seconds()
 	_ = remaining
-	bar := ui.Row(c).Padding(12, 14).Gap(10).AlignItems(ui.Center).Background(t.SurfaceHover).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	bar := ui.Row(c).Padding(8, 16).Gap(12).AlignItems(ui.Center).
+		Background(ui.Transparent).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
 	bar.Children(func() {
 		ui.Icon(c, icon("undo-2")).FontSize(14).TextColor(t.TextMuted)
 		ui.Text(c, "已移走「"+truncate(a.undo.message.Subject, 28)+"」").FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine()
-		if ui.Button(c, "撤销").Clicked() {
-			a.undoMove()
-		}
+		uiQuietButton(c, "撤销", a.undoMove)
 	})
 	enterPose(c, bar, "undo-bar", 4)
 }

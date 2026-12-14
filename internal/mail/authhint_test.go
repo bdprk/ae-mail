@@ -53,6 +53,13 @@ func TestDiagnoseErrorProviderHints(t *testing.T) {
 			wantKind: "app-password",
 		},
 		{
+			name:     "gmail oauth token rejected",
+			account:  Account{Email: "a@gmail.com", Provider: "gmail", Auth: "oauth2", IMAP: Server{Host: "imap.gmail.com"}},
+			err:      fmt.Errorf("%w: NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)", ErrAuth),
+			wantKind: "oauth-expired",
+			wantLink: "https://myaccount.google.com/permissions",
+		},
+		{
 			name:     "network timeout",
 			account:  Account{Email: "a@company.com"},
 			err:      errors.New("dial tcp: i/o timeout"),

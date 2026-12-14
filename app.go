@@ -80,6 +80,8 @@ type app struct {
 	quickReplyErr      string
 
 	store               *store.Store
+	pool                *mail.Pool
+	syncTrack           *syncTracker
 	cacheDir            string
 	cacheErr            string
 	searchHits          []Message
@@ -119,12 +121,14 @@ func newApp() *app {
 		folder:             "inbox",
 		messages:           nil,
 		selected:           -1,
-		sidebarWidth:       210,
-		listWidth:          330,
+		sidebarWidth:       216,
+		listWidth:          336,
 		showSidebar:        true,
 		themeMode:          1,
 		status:             "未连接",
 		secrets:            map[string]string{},
+		pool:               mail.NewPool(3),
+		syncTrack:          newSyncTracker(),
 		oauthTokens:        map[string]*oauth.Tokens{},
 		loadingBody:        map[string]bool{},
 		loadingAttachments: map[string]bool{},
@@ -190,6 +194,7 @@ func (a *app) view(c *ui.Context) {
 func (a *app) mainView(c *ui.Context) {
 	if a.win != nil {
 		a.handleShortcuts(c)
+		a.fitPanes()
 	}
 	// The sidebar runs the full height of the window; the caption strip sits
 	// over the content panes only, so the app keeps a single layer and no
@@ -205,9 +210,21 @@ func (a *app) mainView(c *ui.Context) {
 			if a.err != "" {
 				a.errorBanner(c)
 			}
-			ui.Split(c, &a.listWidth, func() { a.messageListView(c) }, func() { a.readingView(c) }).Fill()
+			ui.Split(c, &a.listWidth, func() { a.messageListView(c) }, func() { a.readingView(c) }).Grow(1)
 		})
 	}).Fill()
+}
+
+// fitPanes keeps the reading pane wide enough on a small window by trimming
+// the two navigation panes before the reader has to squeeze.
+func (a *app) fitPanes() {
+	width, _ := a.win.Size()
+	if width < 1000 && a.sidebarWidth > 176 {
+		a.sidebarWidth = 176
+	}
+	if width < 900 && a.listWidth > 280 {
+		a.listWidth = 280
+	}
 }
 
 func (a *app) errorBanner(c *ui.Context) {
@@ -217,30 +234,34 @@ func (a *app) errorBanner(c *ui.Context) {
 		// Another message replaced the failure the hint was written for.
 		hint = nil
 	}
-	banner := ui.Column(c).Padding(14, 8).Gap(4).Background(ui.RGBA(214, 69, 69, 0.10))
+	bg := ui.Hex("#FDF4F2")
+	if t.Dark {
+		bg = ui.Hex("#2A1512")
+	}
+	banner := ui.Column(c).Padding(8, 16).Gap(4).Background(bg).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
 	banner.Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon("circle-alert")).FontSize(13).TextColor(t.Danger)
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icon("circle-alert")).FontSize(14).TextColor(t.Danger)
 			ui.Text(c, a.err).FontSize(12).TextColor(t.Danger).Grow(1).Wrap()
 			if hint != nil && hint.Link != "" {
-				if ui.Button(c, hint.LinkLabel).FontSize(11.5).Clicked() {
+				uiQuietButtonTone(c, hint.LinkLabel, t.Danger, func() {
 					_ = mygo.Shell.OpenExternal(hint.Link)
-				}
+				})
 			}
 			if hint != nil && a.authHintAccount != "" {
-				if ui.Button(c, "重新登录").FontSize(11.5).Clicked() {
+				uiQuietButtonTone(c, "重新登录", t.Danger, func() {
 					a.beginReauth(a.authHintAccount)
-				}
+				})
 			}
-			if ui.Button(c, "知道了").FontSize(11.5).Clicked() {
+			uiQuietButtonTone(c, "知道了", t.TextMuted, func() {
 				a.err = ""
 				a.authHint = nil
 				a.authHintAccount = ""
-			}
+			})
 		})
 		if hint != nil {
 			for i, step := range hint.Steps {
-				ui.Text(c, fmt.Sprintf("%d. %s", i+1, step)).FontSize(11).TextColor(t.Danger).Padding(23, 0, 0, 0).Wrap()
+				ui.Text(c, fmt.Sprintf("%d. %s", i+1, step)).FontSize(12).TextColor(t.TextMuted).Padding(24, 0, 0, 0).Wrap()
 			}
 		}
 	})
@@ -329,41 +350,41 @@ func (a *app) clearSearch() {
 
 func (a *app) sidebarView(c *ui.Context) {
 	t := c.Theme()
-	side := t.SurfaceHover
-	if t.Dark {
-		side = ui.Hex("#1a1b1e")
-	}
-	ui.Column(c).Fill().Background(side).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).DragWindow().Children(func() {
-		ui.Box(c).Padding(12, 12, 8, 12).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Image(c, logoBitmap).Size(26, 26).Radius(7)
-				search := ui.SearchField(c, &a.search).Grow(1).Placeholder("搜索邮件")
-				if a.focusSearch {
-					search.AutoFocus()
-					a.focusSearch = false
-				}
+	ui.Column(c).Fill().Background(uiSidebarSurface(t)).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).DragWindow().Children(func() {
+		ui.Box(c).Padding(16, 16, 10, 16).Children(func() {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Image(c, logoBitmap).Size(24, 24).Radius(8)
+				ui.Text(c, "AE Mail").FontSize(14).FontWeight(600).Grow(1)
 			})
 		})
-		ui.Box(c).Padding(4, 12, 10, 12).Children(func() {
-			ui.PrimaryButton(c, "").FillWidth().Children(func() {
+		ui.Box(c).Padding(0, 16, 12, 16).Children(func() {
+			search := ui.SearchField(c, &a.search).FillWidth().Placeholder("搜索邮件")
+			if a.focusSearch {
+				search.AutoFocus()
+				a.focusSearch = false
+			}
+		})
+		ui.Box(c).Padding(0, 16, 16, 16).Children(func() {
+			ui.PrimaryButton(c, "").FillWidth().Height(40).Radius(12).
+				Justify(ui.Center).AlignItems(ui.Center).Gap(8).Label("写邮件").Children(func() {
 				ui.Icon(c, icon("pen-line")).FontSize(15)
-				ui.Text(c, "写邮件").SingleLine()
+				ui.Text(c, "写邮件").FontSize(14).FontWeight(600).SingleLine()
 			}).OnClick(a.openCompose)
 		})
 		a.accountHeader(c)
-
+		ui.Box(c).Padding(12, 12, 4, 12).Children(func() {
+			ui.Text(c, "邮箱").FontSize(12).FontWeight(500).TextColor(t.TextMuted)
+		})
 		a.foldersView(c)
 
-		ui.Divider(c)
 		if a.outboxCount > 0 {
-			ui.Row(c).Padding(12, 8, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon("send")).FontSize(13).TextColor(t.TextMuted)
-				ui.Text(c, fmt.Sprintf("发件箱 %d 封待发送", a.outboxCount)).FontSize(11.5).TextColor(t.TextMuted).Grow(1).SingleLine()
-				if ui.Button(c, "重试").Clicked() {
-					a.retryOutbox()
-				}
+			ui.Row(c).Padding(4, 12, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icon("send")).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, fmt.Sprintf("发件箱 %d 封待发送", a.outboxCount)).FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine()
+				uiQuietButton(c, "重试", a.retryOutbox)
 			})
 		}
+		ui.Divider(c)
 		ui.Row(c).Padding(12, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 			dot := t.TextMuted
 			if strings.HasPrefix(a.status, "已") || strings.HasPrefix(a.status, "刚刚") {
@@ -372,26 +393,28 @@ func (a *app) sidebarView(c *ui.Context) {
 			if a.syncing {
 				dot = t.Warning
 			}
-			dotEl := ui.Box(c).Size(7, 7).Radius(4)
+			dotEl := ui.Box(c).Size(6, 6).Radius(3)
 			dotEl.Background(dotEl.AnimateColor("status-dot", dot, motionAnim(motionStandard)))
 			text := a.status
 			if a.syncing {
 				text = "正在同步…"
 			}
 			enterPose(c, ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Grow(1), text, 2)
-			if ui.Button(c, "").Label("同步").Tooltip("同步邮件").Children(func() {
-				spin := ui.Icon(c, icon("refresh-cw")).FontSize(15)
+			sync := ui.ButtonBase(c).Label("同步").Tooltip("同步邮件").Width(28).Height(28).Center().Radius(8)
+			syncBg := ui.Transparent
+			if sync.Hovered() {
+				syncBg = t.SurfaceHover
+			}
+			sync.Background(sync.AnimateColor("status-sync-bg", syncBg, motionAnim(motionFast))).Children(func() {
+				spin := ui.Icon(c, icon("refresh-cw")).FontSize(15).TextColor(t.TextMuted)
 				if a.syncing {
 					spin.Rotate(spin.Loop("sync-spin", time.Second, ui.Linear) * 360)
 				}
-			}).Clicked() {
+			})
+			if sync.Clicked() {
 				a.sync()
 			}
-			if ui.Button(c, "").Label("账户设置").Tooltip("账户设置").Children(func() {
-				ui.Icon(c, icon("settings")).FontSize(15)
-			}).Clicked() {
-				a.openSettings()
-			}
+			uiIconButton(c, "settings", "账户设置", a.openSettings)
 		})
 	})
 }
@@ -400,7 +423,7 @@ func (a *app) sidebarView(c *ui.Context) {
 // between them, rather than each row painting its own highlight.
 func (a *app) foldersView(c *ui.Context) {
 	t := c.Theme()
-	const rowH, gap float32 = 32, 2
+	const rowH, gap float32 = 34, 2
 	list := ui.Column(c).FillWidth().Grow(1).Gap(gap).Focusable().Role(ui.RoleTree).Label("邮箱")
 	if list.Shortcut(0, ui.KeyDown) {
 		a.stepFolder(1)
@@ -423,36 +446,40 @@ func (a *app) foldersView(c *ui.Context) {
 	}
 	top := list.AnimateTo("folder-pill", float32(chosen)*(rowH+gap), motionExpandAnim())
 	stretch := pillStretch(list.Velocity("folder-pill"), 6)
-	pillColor := t.Surface
-	if t.Dark {
-		pillColor = t.SurfacePressed
-	}
+	pillColor := uiAccentSoft(t)
 	list.Children(func() {
 		ui.Box(c).Absolute().Left(0).Right(0).Top(top).Height(rowH + stretch).Radius(8).
 			Background(pillColor).ZIndex(0)
 		for _, f := range a.folders {
 			f := f
 			selected := f.ID == a.folder
-			row := ui.ButtonBase(c).Label(f.Name).FillWidth().Height(rowH).Padding(0, 10).
-				Radius(8).Gap(8).AlignItems(ui.Center).ZIndex(1).Role(ui.RoleTreeItem).TabStop(false)
+			row := ui.ButtonBase(c).Label(f.Name).FillWidth().Height(rowH).Padding(0, 12).
+				Radius(8).Gap(12).AlignItems(ui.Center).ZIndex(1).Role(ui.RoleTreeItem).TabStop(false)
 			if row.Shortcut(0, ui.KeyDown) {
 				a.stepFolder(1)
 			}
 			if row.Shortcut(0, ui.KeyUp) {
 				a.stepFolder(-1)
 			}
+			bg := ui.Transparent
+			if !selected && row.Hovered() {
+				bg = t.SurfaceHover
+			}
+			row.Background(row.AnimateColor("folder-row-bg", bg, motionAnim(motionFast)))
 			fg := t.TextMuted
-			if selected || row.Hovered() {
+			if selected {
+				fg = t.Accent
+			} else if row.Hovered() {
 				fg = t.Text
 			}
 			row.Children(func() {
-				ui.Icon(c, icon(f.Icon)).FontSize(15).TextColor(fg)
-				text := ui.Text(c, f.Name).FontSize(13.5).TextColor(fg).Grow(1).SingleLine()
+				ui.Icon(c, icon(f.Icon)).FontSize(16).TextColor(fg)
+				text := ui.Text(c, f.Name).FontSize(14).TextColor(fg).Grow(1).SingleLine()
 				if selected {
-					text.Bold()
+					text.FontWeight(600)
 				}
 				if f.Unread > 0 {
-					ui.Badge(c, fmt.Sprint(f.Unread))
+					uiCountBadge(c, fmt.Sprint(f.Unread), false)
 				}
 			})
 			if row.Clicked() {
@@ -504,34 +531,38 @@ func (a *app) accountHeader(c *ui.Context) {
 		email = acc.Email
 	}
 	m := ui.MenuBase(c, &a.accountMenu)
-	m.Trigger.FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Avatar(c, name, nil).Size(32, 32)
-		ui.Column(c).Grow(1).Gap(1).Children(func() {
-			ui.Text(c, name).FontSize(13).Bold().SingleLine()
-			ui.Text(c, email).FontSize(11).TextColor(t.TextMuted).SingleLine()
+	trigger := m.Trigger.FillWidth().Padding(8, 12).Gap(12).AlignItems(ui.Center).Radius(12)
+	if trigger.Hovered() {
+		trigger.Background(t.SurfaceHover)
+	}
+	trigger.Children(func() {
+		uiAvatar(c, name, 32, false)
+		ui.Column(c).Grow(1).Gap(4).Children(func() {
+			ui.Text(c, name).FontSize(14).FontWeight(600).SingleLine()
+			ui.Text(c, email).FontSize(12).TextColor(t.TextMuted).SingleLine()
 		})
 		ui.Icon(c, icon("chevron-down")).FontSize(14).TextColor(t.TextMuted)
 	})
 	m.Popup(func(panel ui.Element) {
-		panel.Width(250).Padding(6).Radius(10).Background(t.Surface).Border(1, t.Border)
+		panel.Width(256).Padding(6).Radius(12).Background(t.Surface).Border(1, t.Border)
 		for _, account := range a.accounts {
-			item := m.RadioItem(account.ID == a.activeAccount).Padding(7, 10).Radius(6)
+			item := m.RadioItem(account.ID == a.activeAccount).Padding(8, 12).Radius(8)
 			if item.Highlighted() {
 				item.Background(t.SurfaceHover)
 			}
 			item.Children(func() {
-				ui.Text(c, account.Email).FontSize(12.5).SingleLine()
+				ui.Text(c, account.Email).FontSize(14).SingleLine()
 			})
 			if item.Clicked() {
 				a.switchAccount(account.ID)
 			}
 		}
-		item := m.Item().Padding(7, 10).Radius(6)
+		item := m.Item().Padding(8, 12).Radius(8)
 		if item.Highlighted() {
 			item.Background(t.SurfaceHover)
 		}
 		item.Children(func() {
-			ui.Text(c, "添加账户…").FontSize(12.5)
+			ui.Text(c, "添加账户…").FontSize(14)
 		})
 		if item.Clicked() {
 			a.openAddAccount()
@@ -674,6 +705,10 @@ func (a *app) toggleStar(i int) {
 }
 
 func formatListTime(t time.Time) string {
+	// Headers carry the sender's zone (GitHub writes -0800, some servers
+	// write UTC). Show the reader's wall clock, and compare calendar days in
+	// that same zone.
+	t = t.In(time.Local)
 	now := time.Now()
 	if t.Year() == now.Year() && t.Month() == now.Month() && t.Day() == now.Day() {
 		return t.Format("15:04")
@@ -685,7 +720,14 @@ func formatListTime(t time.Time) string {
 }
 
 func formatFullTime(t time.Time) string {
-	return t.Format("2006年1月2日 15:04")
+	return t.In(time.Local).Format("2006年1月2日 15:04")
+}
+
+func (a *app) withIMAP(ctx context.Context, acc Account, secret string, fn func(*mail.Client) error) error {
+	if a.pool == nil {
+		a.pool = mail.NewPool(3)
+	}
+	return a.pool.Do(ctx, toMailAccount(acc), secret, fn)
 }
 
 func (a *app) sync() {
@@ -726,17 +768,12 @@ func (a *app) sync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
-		if err != nil {
-			a.win.Update(func() {
-				a.syncing = false
-				a.status = "同步失败"
-				a.setSyncError(*acc, err)
-			})
-			return
-		}
-		defer client.Close()
-		folders, err := client.ListFolders(ctx)
+		var folders []mail.Folder
+		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			var listErr error
+			folders, listErr = client.ListFolders(ctx)
+			return listErr
+		})
 		if err != nil {
 			a.win.Update(func() {
 				a.syncing = false
@@ -752,7 +789,7 @@ func (a *app) sync() {
 				break
 			}
 		}
-		summaries, err := client.SyncFolder(ctx, remote, 100)
+		outMessages, freshCount, err := a.syncFolderDelta(ctx, *acc, secret, "inbox", remote, 100)
 		if err != nil {
 			a.win.Update(func() {
 				a.syncing = false
@@ -765,12 +802,7 @@ func (a *app) sync() {
 		for _, f := range folders {
 			outFolders = append(outFolders, fromMailFolder(f))
 		}
-		outMessages := make([]Message, 0, len(summaries))
-		for _, m := range summaries {
-			outMessages = append(outMessages, fromMailSummary(acc.ID, m))
-		}
 		a.cacheFolders(acc.ID, outFolders)
-		a.cacheSummaries(acc.ID, "inbox", summaries)
 		a.win.Update(func() {
 			oldCount := len(a.messages)
 			a.syncing = false
@@ -785,10 +817,10 @@ func (a *app) sync() {
 			if a.selected < 0 && len(a.messages) > 0 {
 				a.selected = 0
 			}
-			if fresh := len(outMessages) - oldCount; fresh > 0 && oldCount > 0 && a.folder == "inbox" {
+			if freshCount > 0 && oldCount > 0 && a.folder == "inbox" {
 				_ = mygo.NewNotification(mygo.NotificationOptions{
 					Title: "AE Mail",
-					Body:  fmt.Sprintf("收到 %d 封新邮件", fresh),
+					Body:  fmt.Sprintf("收到 %d 封新邮件", freshCount),
 				}).Show()
 			}
 		})
@@ -858,18 +890,8 @@ func (a *app) loadFolder(folderID string) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
-	if err != nil {
-		a.win.Update(func() {
-			a.syncing = false
-			a.status = "加载失败"
-			a.setSyncError(*acc, err)
-		})
-		return
-	}
-	defer client.Close()
 	remote := a.remoteForFolder(folderID)
-	summaries, err := client.SyncFolder(ctx, remote, 100)
+	out, _, err := a.syncFolderDelta(ctx, *acc, secret, folderID, remote, 100)
 	if err != nil {
 		a.win.Update(func() {
 			a.syncing = false
@@ -878,13 +900,6 @@ func (a *app) loadFolder(folderID string) {
 		})
 		return
 	}
-	out := make([]Message, 0, len(summaries))
-	for _, m := range summaries {
-		msg := fromMailSummary(acc.ID, m)
-		msg.Folder = folderID
-		out = append(out, msg)
-	}
-	a.cacheSummaries(acc.ID, folderID, summaries)
 	a.win.Update(func() {
 		a.syncing = false
 		a.status = "刚刚同步"
@@ -1034,42 +1049,42 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 		a.err = "无法移动：账户需要重新登录"
 		return
 	}
+	removed := *msg
 	uid := msg.UID
 	accountID := msg.AccountID
 	remoteFrom := a.remoteForFolder(from)
 	a.err = ""
-	a.status = "正在移动到" + target.Name + "…"
+	a.removeMessage(removed.ID)
+	a.offerUndo(&removed, from, targetID)
+	a.status = "已移动到" + target.Name
+	a.refresh()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
-		if err == nil {
-			defer client.Close()
-			err = client.Move(ctx, remoteFrom, uid, remoteTarget)
-			if err != nil && isStandardFolder(targetID) {
+		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			moveErr := client.Move(ctx, remoteFrom, uid, remoteTarget)
+			if moveErr != nil && isStandardFolder(targetID) {
 				// Servers without an Archive/Trash folder get one on first use.
 				if cerr := client.CreateFolder(ctx, remoteTarget); cerr == nil {
-					err = client.Move(ctx, remoteFrom, uid, remoteTarget)
+					moveErr = client.Move(ctx, remoteFrom, uid, remoteTarget)
 				}
 			}
-		}
-		a.win.Update(func() {
-			if err != nil {
+			return moveErr
+		})
+		if err != nil {
+			a.update(func() {
+				a.insertMessage(removed)
 				a.setSyncError(*acc, err)
 				a.status = "移动失败"
-				return
-			}
-			a.removeMessage(msg.ID)
-			a.offerUndo(msg, from, targetID)
-			a.status = "已移动到" + target.Name
-			if a.store != nil {
-				go func() {
-					cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer ccancel()
-					_ = a.store.MoveMessage(cctx, accountID, from, uid, targetID)
-				}()
-			}
-		})
+				a.refresh()
+			})
+			return
+		}
+		if a.store != nil {
+			cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = a.store.MoveMessage(cctx, accountID, from, uid, targetID)
+			ccancel()
+		}
 	}()
 }
 
@@ -1095,36 +1110,32 @@ func (a *app) deleteMessageForGood(msg *Message) {
 		a.err = "无法删除：账户需要重新登录"
 		return
 	}
+	removed := *msg
 	remote := a.remoteForFolder(folder)
 	a.err = ""
-	a.status = "正在删除…"
+	a.removeMessage(id)
+	a.status = "已永久删除"
 	a.refresh()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
-		if err == nil {
-			defer client.Close()
-			err = client.Delete(ctx, remote, []uint32{uid})
-		}
-		a.update(func() {
-			if err != nil {
+		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			return client.Delete(ctx, remote, []uint32{uid})
+		})
+		if err != nil {
+			a.update(func() {
+				a.insertMessage(removed)
 				a.setSyncError(*acc, err)
 				a.status = "删除失败"
 				a.refresh()
-				return
-			}
-			a.removeMessage(id)
-			a.status = "已永久删除"
-			if a.store != nil {
-				go func() {
-					cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer ccancel()
-					_ = a.store.DeleteMessage(cctx, accountID, folder, uid)
-				}()
-			}
-			a.refresh()
-		})
+			})
+			return
+		}
+		if a.store != nil {
+			cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = a.store.DeleteMessage(cctx, accountID, folder, uid)
+			ccancel()
+		}
 	}()
 }
 
@@ -1337,24 +1348,23 @@ func (a *app) ensureBody(msg *Message) {
 func (a *app) fetchBody(acc *Account, secret, accountID, folder string, uid uint32, key string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
-	if err == nil {
-		defer client.Close()
-		full, ferr := client.FetchMessage(ctx, a.remoteForFolder(folder), uid, true)
-		if ferr != nil {
-			err = ferr
-		} else {
-			out := fromMailMessage(accountID, full)
-			a.win.Update(func() {
-				delete(a.loadingBody, key)
-				delete(a.loadingAttachments, key)
-				delete(a.bodyErr, key)
-				a.applyBody(accountID, folder, uid, out.Body, out.HTML)
-				a.applyAttachments(accountID, folder, uid, out.Attachments)
-			})
-			a.cacheBody(accountID, folder, uid, out.Body, out.HTML)
-			return
-		}
+	var full *mail.Message
+	err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+		var ferr error
+		full, ferr = client.FetchMessage(ctx, a.remoteForFolder(folder), uid, true)
+		return ferr
+	})
+	if err == nil && full != nil {
+		out := fromMailMessage(accountID, full)
+		a.win.Update(func() {
+			delete(a.loadingBody, key)
+			delete(a.loadingAttachments, key)
+			delete(a.bodyErr, key)
+			a.applyBody(accountID, folder, uid, out.Body, out.HTML)
+			a.applyAttachments(accountID, folder, uid, out.Attachments)
+		})
+		a.cacheBody(accountID, folder, uid, out.Body, out.HTML)
+		return
 	}
 	a.win.Update(func() {
 		delete(a.loadingBody, key)
