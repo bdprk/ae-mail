@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"ae-mail/internal/mail"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -84,7 +82,7 @@ func (a *app) undoMove() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 		if err == nil {
 			defer client.Close()
 			err = client.Move(ctx, source, msg.UID, target)

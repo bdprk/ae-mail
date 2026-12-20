@@ -1,3 +1,5 @@
+//go:build !js
+
 package store
 
 import (
@@ -6,22 +8,6 @@ import (
 	"fmt"
 	"time"
 )
-
-// Mutation represents a persisted offline mailbox mutation waiting to be synced.
-type Mutation struct {
-	ID           string
-	AccountID    string
-	Op           string // "move", "delete", "flag"
-	Folder       string
-	TargetFolder string
-	UIDs         []uint32
-	Flag         string
-	FlagValue    bool
-	Attempts     int
-	LastError    string
-	NextAttempt  time.Time
-	CreatedAt    time.Time
-}
 
 func (s *Store) ensureMutationsTable(ctx context.Context) error {
 	_, err := s.db.Execute(ctx, `

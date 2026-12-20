@@ -167,7 +167,7 @@ func (a *app) openForward(msg *Message) {
 func (a *app) fetchForwardAttachments(co *composeState, acc *Account, secret, folder, remoteFolder string, uid uint32) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+	client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 	var fetched []mail.Attachment
 	var rawAtts []Attachment
 	if err == nil {
@@ -619,7 +619,7 @@ func (a *app) sendCompose() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		err := mail.Send(ctx, toMailAccount(*acc), secret, out)
+		err := mailSend(ctx, toMailAccount(*acc), secret, out)
 		if err != nil {
 			var partial *mail.PartialError
 			if errorsAs(err, &partial) && partial.Sent {

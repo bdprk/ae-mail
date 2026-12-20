@@ -163,7 +163,15 @@ func (a *app) setupAddressStep(c *ui.Context) {
 	t := c.Theme()
 	s := a.setup
 	provider, hasProvider := mail.ProviderForEmail(s.email)
+	if webBuild {
+		// The browser build signs in to this site's own mail server, so
+		// provider-specific shortcuts (OAuth, QR codes) do not apply.
+		hasProvider = false
+	}
 	passwordPlaceholder := "输入密码或授权码"
+	if webBuild {
+		passwordPlaceholder = "输入邮箱密码"
+	}
 	if hasProvider {
 		switch provider.ID {
 		case "qq", "163", "126", "yeah", "188", "163vip", "126vip", "139", "189":
@@ -184,7 +192,10 @@ func (a *app) setupAddressStep(c *ui.Context) {
 	// web console hands out. The QR card below takes the scan, switches the
 	// service on and fills the code in automatically.
 	isQQFamily := hasProvider && provider.ID == "qq"
-	oauthProvider := oauthProviderForEmail(strings.TrimSpace(s.email))
+	oauthProvider := ""
+	if !webBuild {
+		oauthProvider = oauthProviderForEmail(strings.TrimSpace(s.email))
+	}
 	gmailAppPassword := isGmail && !s.appPassword && !a.oauthConfigured("gmail")
 	ui.Column(c).Width(400).MaxWidth(400).AlignSelf(ui.Center).Gap(16).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
@@ -261,6 +272,9 @@ func (a *app) setupAddressStep(c *ui.Context) {
 		})
 	})
 	footer := "Outlook 直接使用 Microsoft 账号登录（已内置客户端，无需注册）；Gmail 在配置了 OAuth 客户端后直接用 Google 账号登录，否则走应用专用密码。"
+	if webBuild {
+		footer = "使用本邮局的邮箱账号和密码登录，网页版通过 JMAP 读取和发送邮件。"
+	}
 	if isQQFamily {
 		footer = "QQ 邮箱可以点上面的「扫码登录」：扫码后自动开启 IMAP/SMTP 并生成授权码，不用自己去网页里找。也可以手动填写 16 位授权码。"
 	}
@@ -887,6 +901,9 @@ func hasSuffixEmail(email, suffix string) bool {
 }
 
 func providerLabel(acc Account) string {
+	if webBuild {
+		return "JMAP 网页邮箱"
+	}
 	if acc.Provider != "" && acc.Provider != "custom" {
 		if provider, ok := mail.ProviderForEmail(acc.Email); ok && provider.Name != "" {
 			return provider.Name
@@ -961,7 +978,7 @@ func (a *app) finishSetup(acc Account) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		result, err := mail.Login(ctx, toMailAccount(acc), secret, mail.DefaultLoginOptions())
+		result, err := mailLogin(ctx, toMailAccount(acc), secret)
 		if err != nil {
 			mailAccount := toMailAccount(acc)
 			hint, _ := mail.DiagnoseError(mailAccount, err)
@@ -1029,7 +1046,7 @@ func (a *app) finishSetup(acc Account) {
 				a.rememberSecret(acc.ID, secret)
 			} else {
 				a.secrets[acc.ID] = ""
-				_ = mygo.Secrets.Delete("account:" + acc.ID)
+				platformSecretDelete("account:" + acc.ID)
 			}
 			a.saveState()
 			a.authHint = nil

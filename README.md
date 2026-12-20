@@ -74,6 +74,14 @@ GOFLAGS=-tags=mygo_nowebview go tool mygo build
 `build/windows-amd64/`. The `mygo_nowebview` tag leaves the WebView2 runtime
 out of the app because AE Mail never renders mail in a browser engine.
 
+### Web build
+
+```sh
+go tool mygo build -platform web
+```
+
+This writes a browser build to `build/web/`: `index.html`, `wasm_exec.js`, the `.wasm` bundle and the icon. Browsers cannot open IMAP or SMTP sockets, so the web build talks JMAP (`internal/jmap`) to the mail server that serves the page, at the same origin's `/jmap/` (Stalwart speaks JMAP natively). Sign-in is the mailbox address and password; accounts and preferences live in `localStorage`, passwords in `sessionStorage`, and the local cache is kept in memory for the tab because browsers have no SQLite. Deploy `build/web/` under `/mail/` on the mail server; the admin panel links to it from its sidebar.
+
 Build products stay under `build/` and are not tracked. Source code and releases
 live in the same repository, `github.com/bdprk/ae-mail`; installers, delta
 packages, and the signed update feed are attached to GitHub Releases, never

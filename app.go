@@ -80,7 +80,7 @@ type app struct {
 	quickReplyErr      string
 
 	store               *store.Store
-	pool                *mail.Pool
+	pool                mailPool
 	syncTrack           *syncTracker
 	cacheDir            string
 	cacheErr            string
@@ -127,7 +127,7 @@ func newApp() *app {
 		themeMode:          1,
 		status:             "未连接",
 		secrets:            map[string]string{},
-		pool:               mail.NewPool(3),
+		pool:               newMailPool(3),
 		syncTrack:          newSyncTracker(),
 		oauthTokens:        map[string]*oauth.Tokens{},
 		loadingBody:        map[string]bool{},
@@ -723,9 +723,9 @@ func formatFullTime(t time.Time) string {
 	return t.In(time.Local).Format("2006年1月2日 15:04")
 }
 
-func (a *app) withIMAP(ctx context.Context, acc Account, secret string, fn func(*mail.Client) error) error {
+func (a *app) withIMAP(ctx context.Context, acc Account, secret string, fn func(mailSession) error) error {
 	if a.pool == nil {
-		a.pool = mail.NewPool(3)
+		a.pool = newMailPool(3)
 	}
 	return a.pool.Do(ctx, toMailAccount(acc), secret, fn)
 }
@@ -769,7 +769,7 @@ func (a *app) sync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		var folders []mail.Folder
-		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+		err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 			var listErr error
 			folders, listErr = client.ListFolders(ctx)
 			return listErr
@@ -947,7 +947,7 @@ func (a *app) syncUnified() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		client, err := mail.Connect(ctx, toMailAccount(acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(acc), secret)
 		if err != nil {
 			cancel()
 			if firstErr == nil {
@@ -1061,7 +1061,7 @@ func (a *app) moveMessage(msg *Message, targetID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+		err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 			moveErr := client.Move(ctx, remoteFrom, uid, remoteTarget)
 			if moveErr != nil && isStandardFolder(targetID) {
 				// Servers without an Archive/Trash folder get one on first use.
@@ -1119,7 +1119,7 @@ func (a *app) deleteMessageForGood(msg *Message) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+		err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 			return client.Delete(ctx, remote, []uint32{uid})
 		})
 		if err != nil {
@@ -1184,7 +1184,7 @@ func (a *app) emptyTrash() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 		if err == nil {
 			defer client.Close()
 			err = client.EmptyFolder(ctx, remote)
@@ -1349,7 +1349,7 @@ func (a *app) fetchBody(acc *Account, secret, accountID, folder string, uid uint
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	var full *mail.Message
-	err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+	err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 		var ferr error
 		full, ferr = client.FetchMessage(ctx, a.remoteForFolder(folder), uid, true)
 		return ferr
@@ -1493,7 +1493,7 @@ func (a *app) removeAccount(id string) {
 	a.accounts = out
 	delete(a.secrets, id)
 	delete(a.oauthTokens, id)
-	_ = mygo.Secrets.Delete("account:" + id)
+	platformSecretDelete("account:" + id)
 	if a.store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = a.store.DeleteAccount(ctx, id)

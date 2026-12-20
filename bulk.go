@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"ae-mail/internal/mail"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -235,7 +233,7 @@ func (a *app) bulkMove(targetID string) {
 			for _, msg := range group {
 				uids = append(uids, msg.UID)
 			}
-			err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 				moveErr := client.MoveBatch(ctx, remote, uids, targetRemote)
 				if moveErr != nil && isStandardFolder(target.ID) {
 					if cerr := client.CreateFolder(ctx, targetRemote); cerr == nil {
@@ -308,7 +306,7 @@ func (a *app) bulkDeleteForever() {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 				return client.Delete(ctx, key.remote, uids)
 			})
 			a.update(func() {
@@ -365,7 +363,7 @@ func (a *app) bulkServerFlag(msgs []Message, flag string, value bool) {
 			for _, msg := range group {
 				uids = append(uids, msg.UID)
 			}
-			if err := a.withIMAP(ctx, *acc, secret, func(client *mail.Client) error {
+			if err := a.withIMAP(ctx, *acc, secret, func(client mailSession) error {
 				return client.SetFlagBatch(ctx, remote, uids, flag, value)
 			}); err != nil {
 				a.update(func() { a.err = connectionError(err) })

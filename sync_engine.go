@@ -73,7 +73,7 @@ func (a *app) syncFolderDelta(ctx context.Context, acc Account, secret, folderID
 	}
 
 	var delta *mail.IncrementalSyncResult
-	err := a.withIMAP(ctx, acc, secret, func(client *mail.Client) error {
+	err := a.withIMAP(ctx, acc, secret, func(client mailSession) error {
 		var syncErr error
 		delta, syncErr = client.SyncFolderIncremental(ctx, remote, mail.FolderSyncState{
 			UIDValidity: cursor.uidValidity,

@@ -237,7 +237,7 @@ func (a *app) sendQuickReply(msg *Message) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		err := mail.Send(ctx, toMailAccount(*acc), secret, out)
+		err := mailSend(ctx, toMailAccount(*acc), secret, out)
 		a.update(func() {
 			a.quickReplyBusy = false
 			switch {
@@ -1027,7 +1027,7 @@ func (a *app) toggleStarByID(id string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 		if err == nil {
 			defer client.Close()
 			err = client.SetFlag(ctx, folder, uid, "flagged", value)
@@ -1131,7 +1131,7 @@ func (a *app) setSeenByID(msg *Message, seen bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 		if err == nil {
 			defer client.Close()
 			err = client.SetFlag(ctx, remote, uid, "\\Seen", seen)

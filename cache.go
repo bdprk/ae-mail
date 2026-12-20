@@ -3,33 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"ae-mail/internal/mail"
 	"ae-mail/internal/store"
-
-	"github.com/egoist/mygo"
 )
-
-// openCache opens the local cache where accounts.json lives. A failure is not
-// fatal: the app works as before, only without offline mail and search.
-func (a *app) openCache() {
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil {
-		a.cacheErr = err.Error()
-		return
-	}
-	cache, err := store.Open(context.Background(), filepath.Join(dir, "cache"))
-	if err != nil {
-		a.cacheErr = err.Error()
-		return
-	}
-	a.store = cache
-	a.cacheDir = cache.Dir()
-}
 
 func (a *app) closeCache() {
 	if a.store != nil {
@@ -443,7 +423,7 @@ func (a *app) touchRead(msg *Message) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		client, err := mail.Connect(ctx, toMailAccount(*acc), secret)
+		client, err := mailConnect(ctx, toMailAccount(*acc), secret)
 		if err != nil {
 			return
 		}

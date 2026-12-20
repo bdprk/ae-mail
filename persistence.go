@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -21,29 +19,10 @@ type savedState struct {
 	OAuthMicrosoftClientID  string    `json:"oauth_microsoft_client_id,omitempty"`
 }
 
-func (a *app) statePath() string {
-	dir, err := mygo.App.Path(mygo.PathUserData)
-	if err != nil || dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "accounts.json")
-}
-
-func (a *app) loadState() {
-	path := a.statePath()
-	if path == "" {
-		return
-	}
-	if a.loadStateFromPath(path) {
-		a.applyTheme()
-	}
-}
-
-func (a *app) loadStateFromPath(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
+// loadStateFromData restores the saved accounts and preferences from the JSON
+// state file. Storage (file on desktop, localStorage in browsers) is read by
+// the platform wrappers in storage_desktop.go and storage_web.go.
+func (a *app) loadStateFromData(data []byte) bool {
 	var saved savedState
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return false
@@ -80,11 +59,39 @@ func (a *app) loadStateFromPath(path string) bool {
 		if acc.ID == "demo" {
 			continue
 		}
-		if secret, err := mygo.Secrets.Get("account:" + acc.ID); err == nil {
-			a.secrets[acc.ID] = string(secret)
+		if secret, ok := platformSecretGet("account:" + acc.ID); ok {
+			a.secrets[acc.ID] = secret
 		}
 	}
 	return true
+}
+
+// savedStateJSON serializes the accounts and preferences.
+func (a *app) savedStateJSON() ([]byte, error) {
+	trusted := make([]string, 0, len(a.trustedSenders))
+	seenTrusted := make(map[string]bool, len(a.trustedSenders))
+	for sender, ok := range a.trustedSenders {
+		if !ok {
+			continue
+		}
+		key := normalizeSenderEmail(sender)
+		if key != "" && !seenTrusted[key] {
+			seenTrusted[key] = true
+			trusted = append(trusted, key)
+		}
+	}
+	sort.Strings(trusted)
+
+	return json.MarshalIndent(savedState{
+		ActiveAccount:           a.activeAccount,
+		ThemeMode:               a.themeMode,
+		Accounts:                a.accounts,
+		AutoLoadImages:          &a.autoLoadImages,
+		TrustedSenders:          trusted,
+		OAuthGoogleClientID:     a.oauthGoogleID,
+		OAuthGoogleClientSecret: a.oauthGoogleSecret,
+		OAuthMicrosoftClientID:  a.oauthMicrosoftID,
+	}, "", "  ")
 }
 
 // applyTheme switches the UI palette to the saved preference. It is shared by
@@ -100,89 +107,12 @@ func (a *app) applyTheme() {
 	}
 }
 
-func (a *app) saveState() {
-	path := a.statePath()
-	if path == "" {
-		return
-	}
-	_ = a.saveStateToPath(path)
-}
-
-func (a *app) saveStateToPath(path string) error {
-	trusted := make([]string, 0, len(a.trustedSenders))
-	seenTrusted := make(map[string]bool, len(a.trustedSenders))
-	for sender, ok := range a.trustedSenders {
-		if !ok {
-			continue
-		}
-		key := normalizeSenderEmail(sender)
-		if key != "" && !seenTrusted[key] {
-			seenTrusted[key] = true
-			trusted = append(trusted, key)
-		}
-	}
-	sort.Strings(trusted)
-
-	data, err := json.MarshalIndent(savedState{
-		ActiveAccount:           a.activeAccount,
-		ThemeMode:               a.themeMode,
-		Accounts:                a.accounts,
-		AutoLoadImages:          &a.autoLoadImages,
-		TrustedSenders:          trusted,
-		OAuthGoogleClientID:     a.oauthGoogleID,
-		OAuthGoogleClientSecret: a.oauthGoogleSecret,
-		OAuthMicrosoftClientID:  a.oauthMicrosoftID,
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, data, 0o600)
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
 func (a *app) rememberSecret(accountID, secret string) {
 	if accountID == "" || secret == "" {
 		return
 	}
 	a.secrets[accountID] = secret
-	_ = mygo.Secrets.Set("account:"+accountID, []byte(secret))
+	platformSecretSet("account:"+accountID, secret)
 }
 
 func (a *app) syncAfterLoad() {

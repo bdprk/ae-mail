@@ -70,18 +70,20 @@ func (a *app) enqueueOutboxAfter(acc *Account, out mail.Outgoing, delay time.Dur
 		return "", fmt.Errorf("没有本地缓存")
 	}
 	id := fmt.Sprintf("q-%d", time.Now().UnixNano())
-	dir, err := a.store.OutboxDir(id)
-	if err != nil {
-		return "", err
-	}
 	paths := make([]string, 0, len(out.Attachments))
-	for i, att := range out.Attachments {
-		name := fmt.Sprintf("%02d-%s", i+1, sanitizeFilename(att.Filename))
-		target := filepath.Join(dir, name)
-		if werr := os.WriteFile(target, att.Data, 0o600); werr != nil {
-			return "", werr
+	if len(out.Attachments) > 0 {
+		dir, err := a.store.OutboxDir(id)
+		if err != nil {
+			return "", err
 		}
-		paths = append(paths, target)
+		for i, att := range out.Attachments {
+			name := fmt.Sprintf("%02d-%s", i+1, sanitizeFilename(att.Filename))
+			target := filepath.Join(dir, name)
+			if werr := os.WriteFile(target, att.Data, 0o600); werr != nil {
+				return "", werr
+			}
+			paths = append(paths, target)
+		}
 	}
 	payload, err := json.Marshal(queuedMessage{
 		AccountID:  acc.ID,
@@ -224,7 +226,7 @@ func (a *app) retryOutbox() {
 				})
 			}
 			sendCtx, sendCancel := context.WithTimeout(context.Background(), 60*time.Second)
-			serr := mail.Send(sendCtx, toMailAccount(*acc), secret, out)
+			serr := mailSend(sendCtx, toMailAccount(*acc), secret, out)
 			sendCancel()
 			if serr == nil {
 				removeCtx, removeCancel := context.WithTimeout(context.Background(), 5*time.Second)

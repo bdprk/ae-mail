@@ -27,7 +27,7 @@ func discoverAccount(ctx context.Context, email string) (*discoveredAccount, err
 		return nil, errors.New("请输入完整的邮箱地址")
 	}
 
-	found, err := mail.Discover(ctx, email)
+	found, err := mailDiscover(ctx, email)
 	if err != nil {
 		switch {
 		case errors.Is(err, mail.ErrInvalidAccount):
